@@ -1,0 +1,148 @@
+﻿# 抖音知识库入库工具
+
+将抖音视频自动下载、转录、归档到知识库的本地工具。支持 GUI 桌面快捷方式启动和命令行运行。
+
+## 系统架构
+
+```text
+抖音采集/
+├── video_kb_pipeline/          # CLI 手动采集脚本（早期版本，仍可用）
+│   ├── douyin_collect.py       #   单条视频采集（需 --cdn-url）
+│   ├── batch_process.py        #   批量并行处理
+│   ├── douyin_process.py       #   归档文件结构化加工
+│   └── models/base/            #   Whisper 模型文件
+│
+└── douyin_kb_ingest/           # GUI 批量入库工具（主要使用）
+    ├── run_gui.bat             #   GUI 启动入口（桌面快捷方式指向这里）
+    ├── run_douyin_kb.bat       #   命令行启动入口
+    ├── run_douyin_kb.ps1       #   PowerShell 启动脚本
+    ├── VERSION
+    ├── config/
+    │   ├── kb_ingest.json      #   主配置文件（编辑这个）
+    │   ├── douyin_like.yml     #   下载器配置（自动生成，勿手改）
+    │   └── dy_downloader.db    #   下载器去重数据库
+    ├── scripts/
+    │   ├── douyin_kb_worker.py #   主工作流（下载→转码→转录→归档）
+    │   └── douyin_dl_inline.py #   内嵌 Playwright 下载器
+    ├── gui/
+    │   ├── app.py              #   GUI 入口
+    │   ├── main_window.py      #   主窗口
+    │   ├── config_dialog.py    #   配置对话框
+    │   ├── pipeline_worker.py  #   后台任务线程
+    │   └── obsidian_panel.py   #   Obsidian 面板
+    ├── input/
+    │   └── manual_urls.txt     #   手动提交视频链接（一行一个）
+    ├── downloaded/             #   下载的视频文件（临时，归档后清理）
+    ├── logs/                   #   日志
+    ├── state/                  #   任务状态数据库
+    └── _tools/
+        ├── ffmpeg.exe          #   音视频转码
+        └── ffprobe.exe
+```
+
+## 目标流程
+
+```text
+启动（桌面快捷方式 或 run_douyin_kb.ps1）
+  -> 读取 input/manual_urls.txt 或 config 中的 target_url
+  -> 内嵌 Playwright 下载器打开抖音页面
+  -> 拦截 aweme/detail API 获取视频 CDN 直链
+  -> 下载 MP4 到 downloaded/
+  -> faster-whisper 本地转写
+  -> 生成 Markdown 到 知识库\01_Inbox\抖音采集\
+  -> 写入 logs 和 state\jobs.sqlite
+  -> 清理临时下载文件
+```
+
+## 快速开始
+
+### 方式一：桌面快捷方式（推荐）
+
+双击桌面上的「抖音知识库入库」快捷方式，GUI 界面中操作。
+
+### 方式二：命令行
+
+```powershell
+cd D:\福昶工作目录\抖音采集\douyin_kb_ingest
+.\run_douyin_kb.ps1
+```
+
+## 配置
+
+主配置文件：`config\kb_ingest.json`
+
+重点字段：
+
+| 字段 | 说明 |
+|------|------|
+| `downloader.downloader_mode` | `inline` = 使用内嵌 Playwright 下载器 |
+| `downloader.target_url` | 抖音主页链接（喜欢列表用真实 `/user/{sec_uid}`） |
+| `downloader.mode` | `like` = 喜欢列表，`collect` = 收藏夹 |
+| `downloader.max_items` | 每次最多处理数量（0 = 不限） |
+| `downloader.manual_urls_path` | 手动链接文件路径 |
+| `transcribe.model` | Whisper 模型（base/medium/large） |
+| `transcribe.device` | `cuda` 或 `cpu` |
+| `knowledge_base.inbox_dir` | 归档目录 |
+
+## Cookie 机制
+
+Cookie 存储位置：`D:\福昶工作目录\_tools\douyin-downloader\config\cookies.json`
+
+这是一个完整的 Cookie JSON 文件，包含 `sessionid`、`msToken`、`ttwid` 等字段。内嵌下载器启动时从此文件加载 Cookie 注入 Playwright 浏览器上下文。
+
+Cookie 失效时需要重新登录获取：
+
+```powershell
+.\run_douyin_kb.ps1 -Login
+```
+
+> 注意：`douyin_like.yml` 中的 cookies 字段已废弃，实际 Cookie 从上述 JSON 文件加载。
+
+## 手动提交链接
+
+在 `input\manual_urls.txt` 中一行一个视频链接：
+
+```
+https://www.douyin.com/video/7577697016496162939
+https://v.douyin.com/xxxxxx
+```
+
+有内容时程序优先按"用户提交链接"处理，不拉取喜欢列表。
+
+## 命令行参数
+
+```powershell
+.\run_douyin_kb.ps1                    # 正常运行
+.\run_douyin_kb.ps1 -Login             # 扫码登录刷新 Cookie
+.\run_douyin_kb.ps1 -SkipDownload      # 只处理已下载文件
+.\run_douyin_kb.ps1 -SkipTranscribe    # 只下载不转录
+.\run_douyin_kb.ps1 -OnlyInit          # 只初始化配置
+.\run_douyin_kb.ps1 -ResolveProfileUrl "URL"  # 解析真实主页地址
+```
+
+## 日志位置
+
+```text
+logs\YYYY-MM-DD-run.log       人看的日志
+logs\YYYY-MM-DD-events.jsonl  机器可读事件
+state\jobs.sqlite             任务状态、去重、失败原因
+```
+
+## 环境要求
+
+- Python 3.14（含 `faster_whisper` + `av`）
+- Playwright Chromium（`python -m playwright install chromium`）
+- ffmpeg（已内置在 `_tools/` 目录）
+- CUDA（可选，用于 GPU 加速转录；缺失时自动回退 CPU）
+
+## 已知问题与修复记录
+
+- **Headless 占位视频**：抖音检测到 headless 浏览器时返回占位视频（`uuu_265.mp4`）。已通过拦截 `aweme/v1/web/aweme/detail` API 获取真实 CDN 直链解决。
+- **GBK 编码崩溃**：Windows 终端默认 GBK 编码导致转录阶段 `tuple index out of range`。`run_douyin_kb.ps1` 已设置 `PYTHONIOENCODING=utf-8`。
+- **`.pyc` 缓存**：修改源码后需清理 `scripts/__pycache__/` 下的 `.pyc` 文件，否则 Python 3.11 可能加载旧代码。
+
+## 注意
+
+- 不建议把下载目录直接放进 Obsidian Vault。Vault 只接收最终 Markdown。
+- 抖音页面和接口会变化，失败时优先看 `logs`，不要盲目重复全量下载。
+- `douyin_like.yml` 由程序自动生成，请勿手动编辑——改 `kb_ingest.json` 即可。
