@@ -237,7 +237,7 @@ def db_get_exported_aweme_ids(ctx: RunContext) -> set[str]:
     """
     with sqlite3.connect(ctx.state_db) as conn:
         rows = conn.execute(
-            "SELECT DISTINCT aweme_id FROM jobs WHERE status = 'kb_exported' AND aweme_id != ''"
+            "SELECT DISTINCT aweme_id FROM jobs WHERE status IN ('kb_exported', 'skipped_no_video') AND aweme_id != ''"
         ).fetchall()
     return {r[0] for r in rows}
 
@@ -1068,10 +1068,12 @@ def run_downloader_inline(
             if url_type == "video":
                 video_attempts += 1
                 result = _download_single_video(ctx, downloader, target_url, download_dir)
-                if result:
+                if result > 0:
                     video_success += 1
                     downloaded_count += result
                     consecutive_fail = 0
+                elif result < 0:
+                    consecutive_fail = 0  # 图文/空作品跳过，不是失败，不计入风控
                 else:
                     consecutive_fail += 1
                     if consecutive_fail >= 3:
@@ -1091,7 +1093,7 @@ def run_downloader_inline(
                     result = _download_single_video(ctx, downloader,
                                                      f"https://www.douyin.com/video/{modal_id}",
                                                      download_dir)
-                    if result:
+                    if result > 0:
                         video_success += 1
                         downloaded_count += result
                     continue
@@ -1140,6 +1142,24 @@ def _extract_secuid_from_url(url: str) -> str:
     return match.group(1) if match else ""
 
 
+def _is_no_video_content(aweme_data: dict) -> bool:
+    """检测图文/空作品：时长明确为 0 且无码率信息 → 没有视频流，无法下载与转写。
+
+    抖音图文作品（图片+音乐）没有视频流，play_addr 指向占位/音乐文件，
+    下载必然"无效（占位或截断）"。识别后应记录跳过，而非反复重试。
+
+    注意：必须区分 duration_ms 为 None（fetch 不完整，应重试）和明确为 0
+    （真无视频流）。fetch 偶尔只返回标题不返回时长，若把 None 当 0 会误判
+    正常视频为图文，导致漏采。
+    """
+    if not aweme_data:
+        return False
+    duration = aweme_data.get("duration_ms")  # 保留 None，不用 `or 0`
+    video = aweme_data.get("video") or {}
+    bit_rate = video.get("bit_rate") or []
+    return duration == 0 and not bit_rate
+
+
 def _download_single_video(
     ctx: RunContext, downloader: "DouyinDownloader", target_url: str, download_dir: Path
 ) -> int:
@@ -1164,6 +1184,26 @@ def _download_single_video(
                 if attempt < max_attempts - 1:
                     time.sleep(2 ** attempt + random.uniform(0, 1))  # 指数退避
                 continue
+            # 图文/空作品：无视频流，下载和转写都没意义 → 记录跳过（返回 -1，区别于下载失败）
+            if _is_no_video_content(aweme_data):
+                # 防 fetch 不稳定误判：再抓一次确认（第二次拿到视频流就继续下载）
+                recheck = downloader.fetch_video_page(aweme_id)
+                if recheck and not _is_no_video_content(recheck):
+                    logging.info("%s 二次抓取拿到视频流，非图文作品，继续下载", aweme_id)
+                    aweme_data = recheck
+                else:
+                    # 已采集成功的不回退为 skipped（应对视频状态变化或抓取异常）
+                    if db_is_aweme_exported(ctx, aweme_id):
+                        logging.info("%s 已采集过，忽略本次无视频流检测", aweme_id)
+                        return 0
+                    logging.info("检测到图文/空作品（无视频流），记录并跳过: %s", aweme_id)
+                    db_upsert(
+                        ctx, Path("downloaded") / "_no_video" / aweme_id,
+                        "skipped_no_video", aweme_id=aweme_id, source_url=target_url,
+                        error_message="图文/空作品，无视频流，无法转写",
+                    )
+                    emit(ctx, "inline_video_skipped_no_video", aweme_id=aweme_id)
+                    return -1
             saved = downloader.download_video(aweme_data, download_dir)
             if saved:
                 emit(ctx, "inline_video_downloaded", aweme_id=aweme_id, path=str(saved))
