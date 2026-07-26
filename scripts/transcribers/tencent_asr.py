@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -30,8 +31,11 @@ class TencentASRTranscriber(Transcriber):
 
     def __init__(self, config: dict[str, Any]):
         super().__init__(config)
-        self._secret_id = config.get("tencent_secret_id", "")
-        self._secret_key = config.get("tencent_secret_key", "")
+        # 明文优先、环境变量兜底（与讯飞/阿里一致），便于把密钥移出配置文件
+        self._secret_id = config.get("tencent_secret_id", "") or os.environ.get(
+            config.get("tencent_secret_id_env", "TENCENT_SECRET_ID"), "")
+        self._secret_key = config.get("tencent_secret_key", "") or os.environ.get(
+            config.get("tencent_secret_key_env", "TENCENT_SECRET_KEY"), "")
         self._region = config.get("tencent_region", "ap-beijing")
 
     def initialize(self) -> bool:
