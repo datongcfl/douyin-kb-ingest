@@ -59,12 +59,14 @@ class DouyinDownloader:
         user_agent: str = DEFAULT_UA,
         headless: bool = True,
         video_load_timeout: int = 25,
+        proxy: str = "",
     ):
         self.cookies = cookies
         self.download_dir = download_dir
         self.user_agent = user_agent
         self.headless = headless
         self.video_load_timeout = video_load_timeout
+        self.proxy = proxy  # 形如 "http://127.0.0.1:7890"，空字符串表示不用代理
         self._playwright = None
         self._browser = None
         self._context = None
@@ -72,10 +74,14 @@ class DouyinDownloader:
     # -- lifecycle ------------------------------------------------------------
     def launch(self) -> None:
         self._playwright = sync_playwright().start()
-        self._browser = self._playwright.chromium.launch(
-            headless=self.headless,
-            args=["--disable-blink-features=AutomationControlled"],
-        )
+        launch_kwargs = {
+            "headless": self.headless,
+            "args": ["--disable-blink-features=AutomationControlled"],
+        }
+        if self.proxy:
+            launch_kwargs["proxy"] = {"server": self.proxy}
+            logger.info("抖音下载器：使用代理 %s", self.proxy)
+        self._browser = self._playwright.chromium.launch(**launch_kwargs)
         self._context = self._browser.new_context(
             user_agent=self.user_agent,
             locale="zh-CN",

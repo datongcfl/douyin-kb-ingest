@@ -11,6 +11,7 @@ import argparse
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import sqlite3
@@ -961,6 +962,16 @@ def run_downloader(ctx: RunContext, downloader_config: Path) -> None:
         raise RuntimeError(f"downloader failed: exit {code}")
 
 
+# 浏览器指纹池：每次运行随机选一个 UA，降低长期固定指纹被识别的概率
+_UA_POOL = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+]
+
+
 def run_downloader_inline(
     ctx: RunContext,
     downloader_config: Path,
@@ -1002,17 +1013,17 @@ def run_downloader_inline(
     if not cookies:
         logging.warning("内嵌下载器未加载到 Cookie，页面解析可能失败")
 
-    # --- user-agent from existing yml config ---------------------------------
-    user_agent = (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-    )
+    # --- user-agent：每次运行从池中随机选一个，避免长期固定指纹 ---------------
+    user_agent = random.choice(_UA_POOL)
+    # --- 代理（可选，来自 config，默认空=不用代理）---------------------------
+    proxy = str(downloader_cfg.get("proxy", "") or "")
 
     downloader = DouyinDownloader(
         cookies=cookies,
         download_dir=str(download_dir),
         user_agent=user_agent,
         headless=True,
+        proxy=proxy,
     )
 
     emit(
@@ -1027,6 +1038,7 @@ def run_downloader_inline(
     downloaded_count = 0
     video_attempts = 0
     video_success = 0
+    consecutive_fail = 0  # 连续下载失败计数：用于风控疑似检测
 
     try:
         downloader.launch()
@@ -1059,6 +1071,12 @@ def run_downloader_inline(
                 if result:
                     video_success += 1
                     downloaded_count += result
+                    consecutive_fail = 0
+                else:
+                    consecutive_fail += 1
+                    if consecutive_fail >= 3:
+                        _handle_risk_control(ctx)
+                        break
 
             elif url_type == "profile":
                 # /user/self?modal_id=xxx 带了具体视频 ID → 只下载那个视频
@@ -1094,6 +1112,12 @@ def run_downloader_inline(
 
             else:
                 logging.warning("无法识别 %s 的链接类型，已跳过", target_url)
+
+            # 拟人限速：多个链接之间随机停顿，避免零延迟连续硬刷触发风控
+            if idx < len(raw_urls):
+                delay = random.uniform(3, 8)
+                logging.info("拟人延时 %.1fs", delay)
+                time.sleep(delay)
 
     finally:
         downloader.close()
@@ -1138,7 +1162,7 @@ def _download_single_video(
             if not aweme_data:
                 logging.warning("视频页解析失败（第 %d 次）: %s", attempt + 1, aweme_id)
                 if attempt < max_attempts - 1:
-                    time.sleep(2)
+                    time.sleep(2 ** attempt + random.uniform(0, 1))  # 指数退避
                 continue
             saved = downloader.download_video(aweme_data, download_dir)
             if saved:
@@ -1147,11 +1171,11 @@ def _download_single_video(
             if attempt < max_attempts - 1:
                 logging.info("CDN 下载失败，重新抓取页面获取新 URL（第 %d/%d 次）",
                              attempt + 2, max_attempts)
-                time.sleep(1)
+                time.sleep(2 ** attempt + random.uniform(0, 1))  # 指数退避
         except Exception:
             logging.exception("视频下载异常（第 %d 次）: %s", attempt + 1, aweme_id)
             if attempt < max_attempts - 1:
-                time.sleep(2)
+                time.sleep(2 ** attempt + random.uniform(0, 1))  # 指数退避
 
     emit(ctx, "inline_download_failed", aweme_id=aweme_id,
          reason=f"下载失败（已重试 {max_attempts} 次）")
@@ -2205,6 +2229,35 @@ def _handle_cookie_expired_noninteractive(ctx: RunContext) -> None:
             "$n.Icon=[System.Drawing.SystemIcons]::Warning;"
             "$n.BalloonTipTitle='抖音采集提醒';"
             "$n.BalloonTipText='抖音登录态已失效，采集已暂停。请打开采集程序扫码登录一次。';"
+            "$n.Visible=$true;$n.ShowBalloonTip(15000)"
+        )
+        subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps],
+            capture_output=True, timeout=15,
+        )
+    except Exception:
+        pass
+
+
+def _handle_risk_control(ctx: RunContext) -> None:
+    """连续下载失败时疑似触发风控：记录标记 + 通知 + 停止本次采集，避免加重封禁。
+
+    与 Cookie 失效不同：风控是"行为频率"问题，继续硬刷只会更糟，所以直接停。
+    用户应降低采集频率、间隔一段时间，或检查账号状态。
+    """
+    try:
+        flag = Path(ctx.config["runtime"]["state_db"]).parent / "risk_control.flag"
+        flag.write_text(datetime.now().isoformat(timespec="seconds"), encoding="utf-8")
+    except Exception:
+        pass
+    logging.error("RISK_CONTROL_SUSPECTED 连续 3 次下载失败，疑似触发风控，停止本次采集。建议降低频率或稍后再试。")
+    try:
+        ps = (
+            "Add-Type -AssemblyName System.Windows.Forms;"
+            "$n=New-Object System.Windows.Forms.NotifyIcon;"
+            "$n.Icon=[System.Drawing.SystemIcons]::Warning;"
+            "$n.BalloonTipTitle='抖音采集提醒';"
+            "$n.BalloonTipText='疑似触发抖音风控，本次采集已停止。建议降低频率或稍后再试。';"
             "$n.Visible=$true;$n.ShowBalloonTip(15000)"
         )
         subprocess.run(
