@@ -1609,7 +1609,8 @@ def transcribe_media(ctx: RunContext, media_path: Path) -> tuple[str, dict[str, 
                         logging.info(f"主 provider [{provider}] 转写成功")
                     else:
                         last_error = result.error if result else "未知错误"
-                        logging.warning(f"主 provider [{provider}] 返回失败: {last_error}")
+                        logging.warning(f"主 provider [{provider}] 返回失败，准备降级: {last_error}")
+                        result = None  # 置空以触发下方 fallback（修复：返回失败对象时原本不会降级）
                 except ProviderNotAvailableError as exc:
                     last_error = str(exc)
                     logging.warning(f"主 provider [{provider}] 不可用，降级到 [{fallback_provider}]: {last_error}")
