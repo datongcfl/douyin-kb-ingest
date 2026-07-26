@@ -2167,13 +2167,60 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--resolve-profile-url", help="Resolve /user/{sec_uid} from a self URL containing modal_id")
     parser.add_argument("--retry-failed", action="store_true", help="Reset all failed jobs in DB to pending, then reprocess them")
     parser.add_argument("--auto", action="store_true", help="全自动模式：检测Cookie→过期则提示登录→自动提取主页→采集→入库")
+    parser.add_argument("--non-interactive", action="store_true", help="无人值守模式：Cookie失效时不弹浏览器扫码，记录并通知后跳过（配合定时任务）")
     return parser.parse_args()
 
 
-def auto_preflight(ctx: RunContext, downloader_config: Path) -> bool:
+def _cookie_flag_path(ctx: RunContext) -> Path:
+    return Path(ctx.config["runtime"]["state_db"]).parent / "cookie_expired.flag"
+
+
+def _clear_cookie_expired_flag(ctx: RunContext) -> None:
+    try:
+        flag = _cookie_flag_path(ctx)
+        if flag.exists():
+            flag.unlink()
+    except Exception:
+        pass
+
+
+def _handle_cookie_expired_noninteractive(ctx: RunContext) -> None:
+    """无人值守时 Cookie 失效：记录标记 + 弹 Windows 通知，不做交互式扫码。
+
+    用户看到通知后，用 GUI 或 `--auto`（交互模式）扫码登录一次即可恢复；
+    登录成功会自动清除标记。
+    """
+    try:
+        _cookie_flag_path(ctx).write_text(
+            datetime.now().isoformat(timespec="seconds"), encoding="utf-8"
+        )
+    except Exception:
+        pass
+    logging.error("COOKIE_EXPIRED 登录态已失效，无人值守模式跳过扫码。请手动扫码登录（GUI 或 --auto）。")
+    # Windows 气泡通知（尽力而为，失败不影响主流程）
+    try:
+        ps = (
+            "Add-Type -AssemblyName System.Windows.Forms;"
+            "$n=New-Object System.Windows.Forms.NotifyIcon;"
+            "$n.Icon=[System.Drawing.SystemIcons]::Warning;"
+            "$n.BalloonTipTitle='抖音采集提醒';"
+            "$n.BalloonTipText='抖音登录态已失效，采集已暂停。请打开采集程序扫码登录一次。';"
+            "$n.Visible=$true;$n.ShowBalloonTip(15000)"
+        )
+        subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps],
+            capture_output=True, timeout=15,
+        )
+    except Exception:
+        pass
+
+
+def auto_preflight(ctx: RunContext, downloader_config: Path, non_interactive: bool = False) -> bool:
     """全自动模式前置步骤：检测 Cookie → 登录 → 提取主页 sec_uid。
 
     返回 False 表示前置步骤失败（如用户取消登录），应终止运行。
+    non_interactive=True 时（无人值守定时任务）：Cookie 失效不弹浏览器扫码，
+    而是记录标记 + 通知用户后跳过本次，避免任务卡死。
     """
     downloader_cfg = ctx.config["downloader"]
     repo_dir = Path(downloader_cfg["repo_dir"])
@@ -2182,6 +2229,9 @@ def auto_preflight(ctx: RunContext, downloader_config: Path) -> bool:
     cookies = load_existing_cookies(downloader_config, repo_dir, cookie_path)
 
     if not DouyinDownloader.check_cookies_valid(cookies):
+        if non_interactive:
+            _handle_cookie_expired_noninteractive(ctx)
+            return False
         print("\n[!] Cookie 已过期或不存在，需要重新登录抖音")
         save_to = str(cookie_path) if cookie_path else str(
             Path(os.environ.get("APPDATA", ".")) / "douyin_kb_ingest" / "cookies.local.json"
@@ -2195,6 +2245,7 @@ def auto_preflight(ctx: RunContext, downloader_config: Path) -> bool:
             _write_cookie_json(cookie_path, cookies)
         print("[OK] 登录成功，继续采集...\n")
     else:
+        _clear_cookie_expired_flag(ctx)
         print("[OK] Cookie 有效，跳过登录\n")
 
     target_url = downloader_cfg.get("target_url", "")
@@ -2249,7 +2300,7 @@ def main() -> int:
             emit(ctx, "run_finished", summary="仅初始化")
             return 0
 
-        if args.auto and not auto_preflight(ctx, downloader_config):
+        if args.auto and not auto_preflight(ctx, downloader_config, non_interactive=args.non_interactive):
             return 1
 
         if args.resolve_profile_url:
