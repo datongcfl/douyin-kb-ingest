@@ -88,9 +88,13 @@ def run_full(force: bool = False) -> None:
     log("=== DOUYIN SCHEDULED FULL START ===")
     # 1. 采集（含 Cookie 非交互预检；手动链接 + 喜欢列表合并处理）
     run([sys.executable, WORKER, "--config", CONFIG, "--auto", "--non-interactive"])
-    # 2. 联动知识库（扫描/晋升/打扫/备份；知识库侧自带幂等）
+    # 2. 联动知识库：扫描 → 晋升 → 打扫
+    #    不用 --mode full：full 有"每日幂等"，当天跑过就跳过，会导致新落入的
+    #    笔记得不到及时处理。scan/promote/govern 各自无幂等限制，可放心调用。
     if KB_SCHEDULER.exists():
-        run([sys.executable, KB_SCHEDULER, "--mode", "full"])
+        run([sys.executable, KB_SCHEDULER, "--mode", "scan"])
+        run([sys.executable, KB_SCHEDULER, "--mode", "promote"])
+        run([sys.executable, KB_SCHEDULER, "--mode", "govern"])
     else:
         log("KB_SCHEDULER_MISSING — 跳过知识库联动")
     # 3. 本系统版本备份

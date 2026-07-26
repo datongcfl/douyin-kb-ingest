@@ -1652,73 +1652,59 @@ def transcribe_media(ctx: RunContext, media_path: Path) -> tuple[str, dict[str, 
         provider = str(options.get("provider", "local") or "local").lower()
         fallback_provider = str(options.get("fallback_provider", "none") or "none").lower()
         allow_local_fallback = bool(options.get("allow_local_fallback", False))
-        if fallback_provider in {"local", "sensevoice", "local_sensevoice"} and not allow_local_fallback:
-            logging.warning("本地重模型兜底未启用，跳过 fallback_provider=%s", fallback_provider)
-            fallback_provider = "none"
-
         result = None
         used_provider = provider
         last_error = ""
 
-        # 本地转写（provider=local/sensevoice/local_sensevoice）不需要
-        # 网络鉴权，直接走；远程 provider（xfyun/tencent）失败时才降级
-        is_local = provider in {"local", "sensevoice", "local_sensevoice"}
+        LOCAL_ALIASES = {"local", "sensevoice", "local_sensevoice"}
+        is_local = provider in LOCAL_ALIASES
 
-        if not is_local:
-            transcriber = TranscriberFactory.create(provider, options)
-            if transcriber and transcriber.initialize():
-                try:
-                    result = transcriber.transcribe(audio_path)
-                    if result and result.success:
-                        logging.info(f"主 provider [{provider}] 转写成功")
-                    else:
-                        last_error = result.error if result else "未知错误"
-                        logging.warning(f"主 provider [{provider}] 返回失败，准备降级: {last_error}")
-                        result = None  # 置空以触发下方 fallback（修复：返回失败对象时原本不会降级）
-                except ProviderNotAvailableError as exc:
-                    last_error = str(exc)
-                    logging.warning(f"主 provider [{provider}] 不可用，降级到 [{fallback_provider}]: {last_error}")
-                    result = None
-                finally:
-                    transcriber.close()
+        def _try_one(name: str):
+            """尝试单个 provider，返回 (result, error_msg)。"""
+            transcriber = TranscriberFactory.create(name, options)
+            if not (transcriber and transcriber.initialize()):
+                return None, f"{name} 初始化失败或不可用"
+            try:
+                r = transcriber.transcribe(audio_path)
+                if r and r.success:
+                    return r, ""
+                return None, (r.error if r else "未知错误")
+            except Exception as exc:
+                return None, str(exc)
+            finally:
+                transcriber.close()
 
-        if result is None and is_local:
-            transcriber = TranscriberFactory.create(provider, options)
-            if transcriber and transcriber.initialize():
-                try:
-                    result = transcriber.transcribe(audio_path)
-                    used_provider = provider
-                    if result and result.success:
-                        logging.info(f"本地 provider [{provider}] 转写成功")
-                    else:
-                        last_error = result.error if result else "未知错误"
-                        logging.warning(f"本地 provider [{provider}] 返回失败: {last_error}")
-                except Exception as exc:
-                    last_error = str(exc)
-                    logging.error(f"本地 provider [{provider}] 失败: {exc}")
-                    result = None
-                finally:
-                    transcriber.close()
-
-        if result is None and not is_local and fallback_provider not in {"", "none", "disabled", "off"}:
-            transcriber = TranscriberFactory.create(fallback_provider, options)
-            if transcriber and transcriber.initialize():
-                try:
-                    result = transcriber.transcribe(audio_path)
-                    used_provider = fallback_provider
-                    if result and result.success:
-                        logging.info(f"降级 provider [{fallback_provider}] 转写成功")
-                    else:
-                        last_error = result.error if result else "未知错误"
-                        logging.warning(f"降级 provider [{fallback_provider}] 返回失败: {last_error}")
-                except Exception as exc:
-                    last_error = str(exc)
-                    logging.error(f"降级 provider [{fallback_provider}] 也失败: {exc}")
-                    result = None
-                finally:
-                    transcriber.close()
-            elif transcriber is None:
-                logging.warning("未找到 fallback provider: %s", fallback_provider)
+        if is_local:
+            # 本地主转写（无需网络鉴权）
+            result, last_error = _try_one(provider)
+            used_provider = provider
+            if result:
+                logging.info(f"本地 provider [{provider}] 转写成功")
+        else:
+            # 云端链：主 → 第二（如 xfyun → tencent），逐个尝试
+            cloud_chain = [provider]
+            if (fallback_provider not in {"", "none", "disabled", "off"}
+                    and fallback_provider not in LOCAL_ALIASES
+                    and fallback_provider != provider):
+                cloud_chain.append(fallback_provider)
+            for name in cloud_chain:
+                r, err = _try_one(name)
+                if r:
+                    result, used_provider = r, name
+                    logging.info(f"provider [{name}] 转写成功")
+                    break
+                last_error = err
+                logging.warning(f"provider [{name}] 不可用: {err}")
+            # 云端全失败 → 本地最终兜底（仅在启用时），并弹窗通知
+            if result is None and allow_local_fallback:
+                _notify_cloud_transcribe_down(last_error)
+                r, err = _try_one("local_sensevoice")
+                if r:
+                    result, used_provider = r, "local_sensevoice"
+                    logging.info("本地兜底 [local_sensevoice] 转写成功")
+                else:
+                    last_error = err
+                    logging.error(f"本地兜底 [local_sensevoice] 也失败: {err}")
 
         if result is None or not result.success:
             error_msg = result.error if result else (last_error or "所有 provider 均不可用")
@@ -2269,6 +2255,26 @@ def _handle_cookie_expired_noninteractive(ctx: RunContext) -> None:
             "$n.Icon=[System.Drawing.SystemIcons]::Warning;"
             "$n.BalloonTipTitle='抖音采集提醒';"
             "$n.BalloonTipText='抖音登录态已失效，采集已暂停。请打开采集程序扫码登录一次。';"
+            "$n.Visible=$true;$n.ShowBalloonTip(15000)"
+        )
+        subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps],
+            capture_output=True, timeout=15,
+        )
+    except Exception:
+        pass
+
+
+def _notify_cloud_transcribe_down(last_error: str) -> None:
+    """所有云端转写都不可用、降级到本地时：弹窗通知用户（本地更慢，需关注密钥/网络）。"""
+    logging.error("CLOUD_TRANSCRIBE_DOWN 云端转写均不可用，降级本地 SenseVoice（较慢）。最后错误: %s", last_error[:120])
+    try:
+        ps = (
+            "Add-Type -AssemblyName System.Windows.Forms;"
+            "$n=New-Object System.Windows.Forms.NotifyIcon;"
+            "$n.Icon=[System.Drawing.SystemIcons]::Warning;"
+            "$n.BalloonTipTitle='抖音采集提醒';"
+            "$n.BalloonTipText='云端转写(讯飞/腾讯)均不可用，已切换本地转写（速度较慢）。请检查转写密钥或网络。';"
             "$n.Visible=$true;$n.ShowBalloonTip(15000)"
         )
         subprocess.run(
