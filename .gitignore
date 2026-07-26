@@ -16,3 +16,4 @@ _tmp/
 backups/
 last_run_status.txt
 *.log
+state/*.bak*
