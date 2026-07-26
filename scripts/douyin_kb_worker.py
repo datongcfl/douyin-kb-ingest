@@ -427,7 +427,13 @@ def write_downloader_config(
     thread = int(downloader.get("thread", 3))
     target_url = downloader["target_url"]
     manual_urls = load_manual_urls(ctx)
-    links = urls_override or manual_urls or [target_url]
+    # 与 inline 模式一致：命令行 --url 优先，否则合并"手动链接 + 喜欢列表"
+    if urls_override:
+        links = list(urls_override)
+    else:
+        links = list(manual_urls)
+        if target_url and target_url not in links:
+            links.append(target_url)
 
     if mode not in {"post", "like", "mix", "music", "collect", "collectmix"}:
         raise ValueError(f"Unsupported downloader.mode: {mode}")
@@ -972,9 +978,17 @@ def run_downloader_inline(
     ensure_dir(download_dir)
     repo_dir = Path(downloader_cfg["repo_dir"])
 
-    # --- resolve URLs (manual list or single target) -------------------------
+    # --- resolve URLs (manual list + likes target, merged) ------------------
+    # 命令行 --url 优先级最高（临时测试用）；否则把"手动链接"与"喜欢列表"合并处理，
+    # 让自动抓喜欢与手动贴链接可以共存（旧版是短路 OR，有手动链接就跳过喜欢列表）。
     manual_urls = load_manual_urls(ctx)
-    raw_urls = urls_override or manual_urls or [downloader_cfg.get("target_url", "")]
+    if urls_override:
+        raw_urls = list(urls_override)
+    else:
+        raw_urls = list(manual_urls)
+        target_url = downloader_cfg.get("target_url", "")
+        if target_url and target_url not in raw_urls:
+            raw_urls.append(target_url)
     mode = mode_override or downloader_cfg.get("mode", "like")
     max_items = int(downloader_cfg.get("max_items", 0))  # 0 = unlimited
 
