@@ -48,7 +48,8 @@
   -> 内嵌 Playwright 下载器打开抖音页面
   -> 拦截 aweme/detail API 获取视频 CDN 直链
   -> 下载 MP4 到 downloaded/
-  -> faster-whisper 本地转写
+  -> 多引擎转写（云端 xfyun/tencent/ali 优先，失败自动降级本地 SenseVoice）
+  -> LLM 加工（DeepSeek：纠错/结构化/判断/行动项/标签）
   -> 生成 Markdown 到 知识库\01_Inbox\抖音采集\
   -> 写入 logs 和 state\jobs.sqlite
   -> 清理临时下载文件
@@ -80,8 +81,10 @@ cd D:\福昶工作目录\抖音采集\douyin_kb_ingest
 | `downloader.mode` | `like` = 喜欢列表，`collect` = 收藏夹 |
 | `downloader.max_items` | 每次最多处理数量（0 = 不限） |
 | `downloader.manual_urls_path` | 手动链接文件路径 |
-| `transcribe.model` | Whisper 模型（base/medium/large） |
-| `transcribe.device` | `cuda` 或 `cpu` |
+| `downloader.proxy` | 代理（如 `http://127.0.0.1:7890`，空 = 不用代理） |
+| `transcribe.provider` | 主转写引擎（`xfyun`/`tencent`/`ali`/`local_sensevoice`） |
+| `transcribe.fallback_provider` | 失败时兜底引擎（`local_sensevoice` = 本地 SenseVoice，适合短视频） |
+| `transcribe.allow_local_fallback` | 是否允许本地重模型兜底（`true` 启用） |
 | `knowledge_base.inbox_dir` | 归档目录 |
 
 ## Cookie 机制
@@ -107,7 +110,20 @@ https://www.douyin.com/video/7577697016496162939
 https://v.douyin.com/xxxxxx
 ```
 
-有内容时程序优先按"用户提交链接"处理，不拉取喜欢列表。
+程序会**同时处理"手动链接"和"喜欢列表（target_url）"**（自动去重，不会重复采集）；命令行临时用 `--url` 指定时优先级最高。
+
+## 密钥管理（重要）
+
+转写/LLM 的 API 密钥**不写在配置文件里**，而是存放在 **Windows 用户环境变量**中（更安全，所有启动方式都生效）：
+
+```
+XFYUN_APP_ID / XFYUN_API_KEY / XFYUN_API_SECRET   讯飞转写
+TENCENT_SECRET_ID / TENCENT_SECRET_KEY            腾讯转写
+DASHSCOPE_API_KEY                                 阿里转写
+DEEPSEEK_API_KEY                                  DeepSeek 加工
+```
+
+> 用 `setx 变量名 "值"` 设置（设置后需新开终端/重启程序才生效）。`config\kb_ingest.json` 中对应字段留空即可，代码会自动读环境变量。
 
 ## 命令行参数
 
@@ -120,6 +136,22 @@ https://v.douyin.com/xxxxxx
 .\run_douyin_kb.ps1 -ResolveProfileUrl "URL"  # 解析真实主页地址
 ```
 
+## 自动采集（无人值守）
+
+`douyin_scheduled_run.py` 是定时调度器，配合 Windows 计划任务实现"每天自动采集"：
+
+```powershell
+python douyin_scheduled_run.py --install     # 注册"登录触发"任务（推荐）
+python douyin_scheduled_run.py               # 手动跑一次（每天最多一次，幂等）
+python douyin_scheduled_run.py --force       # 强制跑（忽略每日幂等）
+python douyin_scheduled_run.py --uninstall   # 删除任务
+```
+
+- **登录即触发**：每次登录电脑自动检查，今天采集过就不重复——不定时开机也适用。
+- **完整链路**：Cookie 预检 → 采集（手动+喜欢）→ 联动知识库扫描/晋升/打扫/备份 → 本系统版本备份。
+- **登录态失效不傻等**：Cookie 过期时记录标记 + 弹 Windows 通知，跳过本次（你看到通知后扫码登录一次即可恢复），不会卡死任务。
+- **风控保护**：连续下载失败会疑似风控，自动停止本次并通知，避免加重封禁。
+
 ## 日志位置
 
 ```text
@@ -130,10 +162,10 @@ state\jobs.sqlite             任务状态、去重、失败原因
 
 ## 环境要求
 
-- Python 3.14（含 `faster_whisper` + `av`）
+- Python 3.14（含 `funasr` + `torch`（本地 SenseVoice 转写兜底）及云转写依赖）
 - Playwright Chromium（`python -m playwright install chromium`）
 - ffmpeg（已内置在 `_tools/` 目录）
-- CUDA（可选，用于 GPU 加速转录；缺失时自动回退 CPU）
+- SenseVoice 模型（首次本地转写时自动下载到 `~/.cache/modelscope`，约 900MB）
 
 ## 已知问题与修复记录
 
