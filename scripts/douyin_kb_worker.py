@@ -20,7 +20,7 @@ import sys
 import time
 import tempfile
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -1329,6 +1329,32 @@ def cleanup_downloaded_media(ctx: RunContext, media_path: Path, reason: str) -> 
     download_dir = Path(ctx.config["downloader"]["download_dir"]).resolve()
     if not media_path.exists():
         return False
+    # 保留期：下载后保留 N 个自然日再清理（0 = 立即清理，旧行为）。
+    # 用原始视频文件 mtime 代表下载时间；按跨自然日判断，符合"第二天删"的直觉，
+    # 避免"精确 24 小时"在白天下载+凌晨定时跑时退化成"隔一天才删"。
+    retention = int(ctx.config.get("runtime", {}).get("cleanup_retention_days", 0))
+    if retention > 0:
+        try:
+            age_days = (date.today() - date.fromtimestamp(media_path.stat().st_mtime)).days
+        except OSError:
+            age_days = 0
+        if age_days < retention:
+            logging.info(
+                "保留下载文件（保留期 %d 天，当前 %d 天）: %s",
+                retention,
+                age_days,
+                media_path,
+            )
+            emit(
+                ctx,
+                "media_cleanup_deferred",
+                media_path=str(media_path),
+                reason=reason,
+                age_days=age_days,
+                retention_days=retention,
+                message=f"原视频暂存，{retention - age_days} 天后再清理：{media_path.name}",
+            )
+            return False
     target: Path
     if media_path.parent != download_dir and _is_inside(media_path.parent, download_dir):
         target = media_path.parent

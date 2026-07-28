@@ -133,12 +133,14 @@ class MainWindow(QMainWindow):
         self._mode_combo.setToolTip("like/post/collect for profiles; video for individual URLs")
         opts.addWidget(self._mode_combo)
 
-        self._skip_dl = QCheckBox("跳过下载")
-        self._skip_tr = QCheckBox("跳过转写")
-        self._skip_dl.setToolTip("仅重新跑已下载媒体的转写+入库")
-        self._skip_tr.setToolTip("仅下载不转写，适合批量攒素材")
-        opts.addWidget(self._skip_dl)
-        opts.addWidget(self._skip_tr)
+        self._want_dl = QCheckBox("下载视频")
+        self._want_tr = QCheckBox("转写并生成笔记")
+        self._want_dl.setChecked(True)
+        self._want_tr.setChecked(True)
+        self._want_dl.setToolTip("取消勾选：本次不下载，仅对已下载的视频补转写+入库")
+        self._want_tr.setToolTip("取消勾选：只下载视频、不转写文本（适合先批量攒素材）")
+        opts.addWidget(self._want_dl)
+        opts.addWidget(self._want_tr)
         opts.addStretch(1)
         input_layout.addLayout(opts)
 
@@ -517,8 +519,8 @@ class MainWindow(QMainWindow):
 
         config_path = str(self._config_path)
         mode = self._mode_combo.currentText()
-        skip_dl = self._skip_dl.isChecked()
-        skip_tr = self._skip_tr.isChecked()
+        skip_dl = not self._want_dl.isChecked()
+        skip_tr = not self._want_tr.isChecked()
 
         # 写入远程 profile URL（如有）
         # 当前版本通过 --url 透传
@@ -579,8 +581,8 @@ class MainWindow(QMainWindow):
         self._stop_btn.setEnabled(running)
         self._url_edit.setEnabled(not running)
         self._mode_combo.setEnabled(not running)
-        self._skip_dl.setEnabled(not running)
-        self._skip_tr.setEnabled(not running)
+        self._want_dl.setEnabled(not running)
+        self._want_tr.setEnabled(not running)
 
     # ------------------------------------------------------------------
     # 信号回调
