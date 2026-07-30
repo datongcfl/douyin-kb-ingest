@@ -1,3 +1,2 @@
 # 一行一个抖音视频链接
-https://www.douyin.com/user/self?from_tab_name=main&modal_id=7654064413490047461&showTab=like
-https://www.douyin.com/user/self?from_tab_name=main&modal_id=7652185503157026917&showTab=like
+https://www.douyin.com/user/self?modal_id=7659361566374574995&showSubTab=video&showTab=like

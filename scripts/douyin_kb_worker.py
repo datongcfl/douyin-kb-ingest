@@ -32,7 +32,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 # v0.2 inline downloader — Playwright + <video> element capture (no subprocess)
-from scripts.douyin_dl_inline import DouyinDownloader
+from scripts.douyin_dl_inline import DouyinDownloader, _is_placeholder_src
 
 
 AWEME_RE = re.compile(r"(?<!\d)(\d{15,25})(?!\d)")
@@ -1017,6 +1017,8 @@ def run_downloader_inline(
     user_agent = random.choice(_UA_POOL)
     # --- 代理（可选，来自 config，默认空=不用代理）---------------------------
     proxy = str(downloader_cfg.get("proxy", "") or "")
+    # --- Edge 复用开关 (2026-07-30 新增) -----------------------------------
+    use_edge_reuse = bool(ctx.config.get("runtime", {}).get("reuse_edge_user_data", False))
 
     downloader = DouyinDownloader(
         cookies=cookies,
@@ -1024,6 +1026,7 @@ def run_downloader_inline(
         user_agent=user_agent,
         headless=True,
         proxy=proxy,
+        reuse_edge_user_data=use_edge_reuse,
     )
 
     emit(
@@ -1151,11 +1154,23 @@ def _is_no_video_content(aweme_data: dict) -> bool:
     注意：必须区分 duration_ms 为 None（fetch 不完整，应重试）和明确为 0
     （真无视频流）。fetch 偶尔只返回标题不返回时长，若把 None 当 0 会误判
     正常视频为图文，导致漏采。
+
+    Fix 2026-07-30: fetch_video_page 的 fallback 路径（_ROUTER_DATA / <video>
+    currentSrc）会返回 {duration_ms: 0, video: {play_addr: {url_list: [真URL]}}}
+    这种"duration=0 但有真 CDN URL"的 dict。旧的 duration+bit_rate 双重判断
+    100% 误判这种为"无视频流"。新增 URL guard：有真 play_addr URL 就直接
+    返回 False，不再用 duration/bit_rate 误判。
     """
     if not aweme_data:
         return False
-    duration = aweme_data.get("duration_ms")  # 保留 None，不用 `or 0`
     video = aweme_data.get("video") or {}
+    play_addr = video.get("play_addr") or {}
+    urls = play_addr.get("url_list") or []
+    real_urls = [u for u in urls if isinstance(u, str) and u.startswith("http") and not _is_placeholder_src(u)]
+    if real_urls:
+        # 有真 CDN URL → 一定有视频流, 跳过误判
+        return False
+    duration = aweme_data.get("duration_ms")  # 保留 None，不用 `or 0`
     bit_rate = video.get("bit_rate") or []
     return duration == 0 and not bit_rate
 
@@ -1186,6 +1201,18 @@ def _download_single_video(
                 continue
             # 图文/空作品：无视频流，下载和转写都没意义 → 记录跳过（返回 -1，区别于下载失败）
             if _is_no_video_content(aweme_data):
+                # 防御性日志: 2026-07-30 修复后, 这种"误判"应不再发生, 但保留日志方便下次失败排查
+                _v = aweme_data.get("video") or {}
+                _pa = _v.get("play_addr") or {}
+                _urls = _pa.get("url_list") or []
+                logging.warning(
+                    "[diag] _is_no_video_content=True for %s (duration_ms=%s, bit_rate_n=%d, play_addr_n=%d, first_url=%s)",
+                    aweme_id,
+                    aweme_data.get("duration_ms"),
+                    len(_v.get("bit_rate") or []),
+                    len(_urls),
+                    (_urls[0] or "")[:120] if _urls else "",
+                )
                 # 防 fetch 不稳定误判：再抓一次确认（第二次拿到视频流就继续下载）
                 recheck = downloader.fetch_video_page(aweme_id)
                 if recheck and not _is_no_video_content(recheck):
@@ -2244,6 +2271,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--retry-failed", action="store_true", help="Reset all failed jobs in DB to pending, then reprocess them")
     parser.add_argument("--auto", action="store_true", help="全自动模式：检测Cookie→过期则提示登录→自动提取主页→采集→入库")
     parser.add_argument("--non-interactive", action="store_true", help="无人值守模式：Cookie失效时不弹浏览器扫码，记录并通知后跳过（配合定时任务）")
+    parser.add_argument("--use-edge-reuse", action="store_true", help="复用 Edge 已登录的 User Data (启动临时 msedge, 不打扰用户 Edge 主窗口). 解决 cookies.local.json 缺失/过期")
     return parser.parse_args()
 
 
@@ -2376,7 +2404,13 @@ def auto_preflight(ctx: RunContext, downloader_config: Path, non_interactive: bo
     target_url = downloader_cfg.get("target_url", "")
     if "/user/self" in target_url or not target_url or "REPLACE" in target_url:
         print("[..] 正在自动获取你的抖音主页链接...")
-        dl = DouyinDownloader(cookies=cookies, download_dir=str(Path(downloader_cfg["download_dir"])), headless=True)
+        use_edge_reuse = bool(ctx.config.get("runtime", {}).get("reuse_edge_user_data", False))
+        dl = DouyinDownloader(
+            cookies=cookies,
+            download_dir=str(Path(downloader_cfg["download_dir"])),
+            headless=True,
+            reuse_edge_user_data=use_edge_reuse,
+        )
         try:
             dl.launch()
             sec_uid = dl.resolve_self_secuid()
@@ -2408,8 +2442,13 @@ def main() -> int:
     ctx = setup_context(Path(args.config))
     urls_override = [u.strip() for u in (args.urls or []) if u and u.strip()]
     mode_override = normalize_mode(args.mode, ctx.config["downloader"].get("mode", "like")) if args.mode else None
+    # 2026-07-30: Edge 复用开关, 写到 ctx.config["runtime"] 让 run_downloader_inline 读到
+    ctx.config.setdefault("runtime", {})["reuse_edge_user_data"] = bool(args.use_edge_reuse)
+    if args.use_edge_reuse:
+        logging.info("Edge 复用: 启动临时 msedge 复用用户 Edge 已登录态 (不打扰 Edge 主窗口)")
     logging.info("抖音知识库入库启动: %s", ctx.run_id)
-    emit(ctx, "run_started", config=str(ctx.config_path), total_urls=len(urls_override) or 1)
+    emit(ctx, "run_started", config=str(ctx.config_path), total_urls=len(urls_override) or 1,
+         use_edge_reuse=bool(args.use_edge_reuse))
 
     try:
         init_db(ctx)

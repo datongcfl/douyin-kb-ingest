@@ -30,7 +30,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -60,6 +64,10 @@ class DouyinDownloader:
         headless: bool = True,
         video_load_timeout: int = 25,
         proxy: str = "",
+        reuse_edge_user_data: bool = False,
+        edge_user_data_src: str | None = None,
+        edge_exe_path: str | None = None,
+        edge_debug_port: int = 9225,
     ):
         self.cookies = cookies
         self.download_dir = download_dir
@@ -67,12 +75,27 @@ class DouyinDownloader:
         self.headless = headless
         self.video_load_timeout = video_load_timeout
         self.proxy = proxy  # 形如 "http://127.0.0.1:7890"，空字符串表示不用代理
+        # 2026-07-30: Edge 复用方案 — 启动临时 msedge 复用用户 Edge 已登录态,
+        # 解决 "cookies.local.json 缺失 / 已过期" 问题. 不打扰用户 Edge 主窗口.
+        self.reuse_edge_user_data = reuse_edge_user_data
+        self.edge_user_data_src = edge_user_data_src or (
+            r"C:\Users\Administrator\AppData\Local\Microsoft\Edge\User Data"
+        )
+        self.edge_exe_path = edge_exe_path or (
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+        )
+        self.edge_debug_port = edge_debug_port
         self._playwright = None
         self._browser = None
         self._context = None
+        self._edge_proc: subprocess.Popen | None = None
+        self._edge_tmp_dir: Path | None = None
 
     # -- lifecycle ------------------------------------------------------------
     def launch(self) -> None:
+        if self.reuse_edge_user_data:
+            self._launch_via_edge_reuse()
+            return
         self._playwright = sync_playwright().start()
         launch_kwargs = {
             "headless": self.headless,
@@ -95,7 +118,125 @@ class DouyinDownloader:
         self._context.set_default_timeout(60_000)
         logger.info("抖音下载器：浏览器已启动（headless=%s）", self.headless)
 
+    def _launch_via_edge_reuse(self) -> None:
+        """启动临时 msedge 复用 Edge 已登录 User Data, 通过 CDP 连接.
+
+        关键点:
+          - 复制 Edge User Data 关键文件到临时目录 (避开 Cache/Storage 等大文件)
+          - 启动 msedge headless 实例 (不复用 Edge 主进程, 不打扰用户)
+          - Playwright connect_over_cdp 连过去, 用 Edge 的 context (cookies 全在)
+          - Network\\Cookies 被 lock 时跳过 (因为 cookies 已在 Edge 内存, 不影响本次)
+        """
+        edge_src = Path(self.edge_user_data_src)
+        if not edge_src.exists():
+            raise FileNotFoundError(f"Edge User Data 不存在: {edge_src}")
+        edge_exe = Path(self.edge_exe_path)
+        if not edge_exe.exists():
+            raise FileNotFoundError(f"msedge.exe 不存在: {edge_exe}")
+
+        # 1. 准备临时 user data 目录
+        tmp_root = Path(tempfile.gettempdir()) / f"edge_ud_reuse_{os.getpid()}"
+        if tmp_root.exists():
+            shutil.rmtree(tmp_root, ignore_errors=True)
+        tmp_root.mkdir(parents=True, exist_ok=True)
+        self._edge_tmp_dir = tmp_root
+        logger.info("Edge 复用: 准备临时 user data %s", tmp_root)
+
+        # 2. 复制关键文件 (Network\Cookies 被 lock 时跳过, 仍有 Local State/Preferences)
+        needed = [
+            "Local State",
+            "Default\\Network\\Cookies",
+            "Default\\Network\\Cookies-journal",
+            "Default\\Network\\TransportSecurity",
+            "Default\\Network\\Network Persistent State",
+            "Default\\Secure Preferences",
+            "Default\\Preferences",
+            "Default\\Login Data",
+            "Default\\Login Data For Account",
+        ]
+        copied = 0
+        for rel in needed:
+            s = edge_src / rel
+            d = tmp_root / rel
+            if not s.exists():
+                continue
+            d.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                shutil.copy2(s, d)
+                copied += 1
+            except (PermissionError, OSError) as e:
+                logger.warning("Edge 复用: 跳过 %s (%s)", rel, e)
+        logger.info("Edge 复用: 复制 %d 个文件", copied)
+
+        # 3. 启动 msedge headless + remote debugging
+        cmd = [
+            str(edge_exe),
+            "--headless=new",
+            "--no-sandbox",
+            "--disable-gpu",
+            f"--remote-debugging-port={self.edge_debug_port}",
+            f"--user-data-dir={tmp_root}",
+            "--no-first-run",
+            "--no-default-browser-check",
+        ]
+        logger.info("Edge 复用: 启动 msedge @ 127.0.0.1:%d", self.edge_debug_port)
+        self._edge_proc = subprocess.Popen(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+        # 4. 等 DevTools /json/version 上线 (最多 15s)
+        cdp_url = f"http://127.0.0.1:{self.edge_debug_port}"
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(cdp_url + "/json/version", timeout=1) as r:
+                    if r.status == 200:
+                        logger.info("Edge 复用: DevTools 上线")
+                        break
+            except Exception:
+                pass
+            time.sleep(0.5)
+        else:
+            self._edge_proc.terminate()
+            raise RuntimeError(
+                f"Edge 复用: DevTools 15s 内未上线 ({cdp_url})"
+            )
+
+        # 5. Playwright connect_over_cdp
+        self._playwright = sync_playwright().start()
+        self._browser = self._playwright.chromium.connect_over_cdp(cdp_url)
+        if self._browser.contexts:
+            # Edge 临时实例启动时会自动恢复 Default context (有 cookies)
+            self._context = self._browser.contexts[0]
+        else:
+            # 防御性: 没 context 时新建
+            self._context = self._browser.new_context(
+                user_agent=self.user_agent,
+                locale="zh-CN",
+                viewport={"width": 1280, "height": 800},
+                extra_http_headers={
+                    "Referer": "https://www.douyin.com/",
+                    "Origin": "https://www.douyin.com",
+                },
+            )
+        self._context.set_default_timeout(60_000)
+        logger.info("Edge 复用: 连接成功, version=%s", self._browser.version)
+
     def close(self) -> None:
+        # Edge 复用模式: 先关临时 msedge, 再关 Playwright (顺序很重要)
+        if self._edge_proc is not None:
+            try:
+                self._edge_proc.terminate()
+                self._edge_proc.wait(timeout=5)
+                logger.info("抖音下载器: 临时 msedge 已关闭")
+            except Exception:
+                try:
+                    self._edge_proc.kill()
+                except Exception:
+                    pass
+            self._edge_proc = None
+
+        # connect_over_cdp 模式下, _browser.close() 不会关远端 msedge, 没事
         for obj, name in (
             (self._context, "context"),
             (self._browser, "browser"),
@@ -108,6 +249,14 @@ class DouyinDownloader:
             except Exception:
                 pass
             logger.info("抖音下载器：%s 已关闭", name)
+
+        # 清理临时 user data
+        if self._edge_tmp_dir is not None:
+            try:
+                shutil.rmtree(self._edge_tmp_dir, ignore_errors=True)
+            except Exception:
+                pass
+            self._edge_tmp_dir = None
 
     # -- login & cookie management --------------------------------------------
     @staticmethod

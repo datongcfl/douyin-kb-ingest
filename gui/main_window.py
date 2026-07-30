@@ -852,7 +852,7 @@ class MainWindow(QMainWindow):
             conn = sqlite3.connect(str(db_path))
             rows = conn.execute(
                 "SELECT aweme_id, title, error_message, updated_at, media_path "
-                "FROM jobs WHERE status = 'failed' ORDER BY updated_at DESC"
+                "FROM jobs WHERE status IN ('failed', 'failed_retryable') ORDER BY updated_at DESC"
             ).fetchall()
             conn.close()
         except Exception as exc:

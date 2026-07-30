@@ -49,6 +49,7 @@ class PipelineWorker(QObject):
         skip_download: bool = False,
         skip_transcribe: bool = False,
         retry_failed: bool = False,
+        use_edge_reuse: bool = True,  # 2026-07-30: 默认 True, GUI 也用 Edge 复用 (不打扰用户)
     ) -> None:
         self._config_path = config_path
         self._urls = urls
@@ -56,6 +57,7 @@ class PipelineWorker(QObject):
         self._skip_download = skip_download
         self._skip_transcribe = skip_transcribe
         self._retry_failed = retry_failed
+        self._use_edge_reuse = use_edge_reuse
 
     def start(self) -> None:
         if self._proc is not None:
@@ -88,6 +90,8 @@ class PipelineWorker(QObject):
             args.append("--skip-transcribe")
         if self._retry_failed:
             args.append("--retry-failed")
+        if self._use_edge_reuse:  # 2026-07-30: Edge 复用 cookies, 不弹扫码
+            args.append("--use-edge-reuse")
 
         env = QProcess.systemEnvironment()
         env.append("PYTHONUNBUFFERED=1")
