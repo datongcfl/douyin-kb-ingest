@@ -31,11 +31,13 @@ class TencentASRTranscriber(Transcriber):
 
     def __init__(self, config: dict[str, Any]):
         super().__init__(config)
-        # 明文优先、环境变量兜底（与讯飞/阿里一致），便于把密钥移出配置文件
-        self._secret_id = config.get("tencent_secret_id", "") or os.environ.get(
-            config.get("tencent_secret_id_env", "TENCENT_SECRET_ID"), "")
-        self._secret_key = config.get("tencent_secret_key", "") or os.environ.get(
-            config.get("tencent_secret_key_env", "TENCENT_SECRET_KEY"), "")
+        # 环境变量优先、配置明文仅作 fallback（与讯飞/阿里一致），便于把密钥移出配置文件
+        self._secret_id = self._resolve_secret(
+            config, "tencent_secret_id", "tencent_secret_id_env", "TENCENT_SECRET_ID"
+        )
+        self._secret_key = self._resolve_secret(
+            config, "tencent_secret_key", "tencent_secret_key_env", "TENCENT_SECRET_KEY"
+        )
         self._region = config.get("tencent_region", "ap-beijing")
 
     def initialize(self) -> bool:

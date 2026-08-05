@@ -83,3 +83,21 @@ def classify_douyin_url(url: str) -> str:
         return "short"
 
     return "unknown"
+
+
+def is_placeholder_src(src: str) -> bool:
+    """判断 CDN URL 是否为占位/无视频流来源（图文音乐、图片、静态资源等）。
+
+    从 douyin_dl_inline._is_placeholder_src 提取到 utils，供 worker 与 downloader 共用，
+    避免跨模块依赖私有函数（审查 #5）。
+    """
+    s = (src or "").lower()
+    if not s:
+        return True
+    if "uuu_265.mp4" in s:
+        return True
+    if "douyinstatic.com" in s:
+        return True
+    if s.split("?")[0].endswith((".jpg", ".jpeg", ".png", ".webp")):
+        return True
+    return False

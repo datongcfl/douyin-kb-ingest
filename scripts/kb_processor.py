@@ -230,10 +230,16 @@ def process_transcript(
     backend = llm_config.get("backend", "deepseek")
     response = None
 
-    # 解析 API Key：优先用配置值，其次用 api_key_env 指定的环境变量
-    _resolved_key = llm_config.get("api_key", "") or os.environ.get(
-        llm_config.get("api_key_env", ""), ""
-    )
+    # 解析 API Key：环境变量优先，配置明文仅作 fallback（与转写器规则一致）
+    _env_name = str(llm_config.get("api_key_env", "") or "").strip()
+    _resolved_key = os.environ.get(_env_name, "").strip() if _env_name else ""
+    if not _resolved_key:
+        _resolved_key = str(llm_config.get("api_key", "") or "").strip()
+        if _resolved_key:
+            import logging
+            logging.getLogger(__name__).warning(
+                "llm.api_key 使用了明文密钥，建议改用环境变量 %s", _env_name
+            )
 
     if backend == "deepseek":
         response = _call_deepseek(

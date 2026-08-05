@@ -43,6 +43,19 @@ from urllib.parse import urlparse
 
 from playwright.sync_api import Page, TimeoutError as PWTimeout, sync_playwright
 
+try:
+    from scripts.utils import is_placeholder_src as _is_placeholder_src
+except ImportError:  # 独立运行兜底
+    def _is_placeholder_src(src: str) -> bool:
+        s = (src or "").lower()
+        if not s:
+            return True
+        if "uuu_265.mp4" in s or "douyinstatic.com" in s:
+            return True
+        if s.split("?")[0].endswith((".jpg", ".jpeg", ".png", ".webp")):
+            return True
+        return False
+
 logger = logging.getLogger(__name__)
 
 # CDN hosts that serve raw mp4 without signature -- just Referer/Origin.
@@ -118,6 +131,19 @@ class DouyinDownloader:
         self._context.set_default_timeout(60_000)
         logger.info("抖音下载器：浏览器已启动（headless=%s）", self.headless)
 
+    def _pick_free_debug_port(self, preferred: int) -> int:
+        """若优先端口被占用，则向上探测一个空闲端口（避免多 worker/GUI 并行冲突）。"""
+        import socket
+
+        for port in range(preferred, preferred + 20):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                try:
+                    s.bind(("127.0.0.1", port))
+                    return port
+                except OSError:
+                    continue
+        return preferred
+
     def _launch_via_edge_reuse(self) -> None:
         """启动临时 msedge 复用 Edge 已登录 User Data, 通过 CDP 连接.
 
@@ -168,7 +194,8 @@ class DouyinDownloader:
                 logger.warning("Edge 复用: 跳过 %s (%s)", rel, e)
         logger.info("Edge 复用: 复制 %d 个文件", copied)
 
-        # 3. 启动 msedge headless + remote debugging
+        # 3. 启动 msedge headless + remote debugging（端口冲突时自动换空闲端口）
+        self.edge_debug_port = self._pick_free_debug_port(self.edge_debug_port)
         cmd = [
             str(edge_exe),
             "--headless=new",
@@ -878,19 +905,6 @@ def _first_downloadable_media_url(urls: list[str]) -> str:
         if _is_downloadable_media_url(url):
             return url
     return ""
-
-
-def _is_placeholder_src(src: str) -> bool:
-    s = (src or "").lower()
-    if not s:
-        return True
-    if "uuu_265.mp4" in s:
-        return True
-    if "douyinstatic.com" in s:
-        return True
-    if s.split("?")[0].endswith((".jpg", ".jpeg", ".png", ".webp")):
-        return True
-    return False
 
 
 def _is_valid_video(path: Path) -> bool:

@@ -41,8 +41,12 @@ class XunfeiASRTranscriber(Transcriber):
         api_key_env = str(config.get("xfyun_api_key_env") or "XFYUN_API_KEY").strip()
         api_secret_env = str(config.get("xfyun_api_secret_env") or "XFYUN_API_SECRET").strip()
         self._app_id = str(config.get("xfyun_app_id") or os.environ.get("XFYUN_APP_ID", "")).strip()
-        self._api_key = str(config.get("xfyun_api_key") or os.environ.get(api_key_env, "")).strip()
-        self._api_secret = str(config.get("xfyun_api_secret") or os.environ.get(api_secret_env, "")).strip()
+        self._api_key = self._resolve_secret(
+            config, "xfyun_api_key", api_key_env or "", "XFYUN_API_KEY"
+        )
+        self._api_secret = self._resolve_secret(
+            config, "xfyun_api_secret", api_secret_env or "", "XFYUN_API_SECRET"
+        )
         self._language = str(config.get("xfyun_language") or "autodialect").strip()
         self._poll_interval = int(config.get("xfyun_poll_interval_seconds", 15) or 15)
         self._timeout = int(config.get("xfyun_timeout_seconds", 900) or 900)

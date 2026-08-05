@@ -1,4 +1,4 @@
-﻿"""主窗口: 组合 URL 输入 / 配置面板 / 运行控制 / 日志 / Obsidian 列表。
+"""主窗口: 组合 URL 输入 / 配置面板 / 运行控制 / 日志 / Obsidian 列表。
 
 布局 (上下分区)::
 
@@ -752,6 +752,8 @@ class MainWindow(QMainWindow):
             self._phase_label.setText("处理中")
         elif etype == "retry_failed_reset":
             self._append_log(f"[重试] 已重置 {p.get('count', 0)} 条失败记录\n")
+        elif etype == "retry_download_collected":
+            self._append_log(f"[重试] 将重新下载 {p.get('count', 0)} 条下载失败的视频\n")
         elif etype == "retry_failed_empty":
             self._append_log("[重试] 没有失败记录\n")
 
@@ -852,7 +854,7 @@ class MainWindow(QMainWindow):
             conn = sqlite3.connect(str(db_path))
             rows = conn.execute(
                 "SELECT aweme_id, title, error_message, updated_at, media_path "
-                "FROM jobs WHERE status IN ('failed', 'failed_retryable') ORDER BY updated_at DESC"
+                "FROM jobs WHERE status IN ('failed', 'failed_retryable', 'failed_download') ORDER BY updated_at DESC"
             ).fetchall()
             conn.close()
         except Exception as exc:

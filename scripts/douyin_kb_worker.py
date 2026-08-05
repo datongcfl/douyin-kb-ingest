@@ -32,7 +32,8 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 # v0.2 inline downloader — Playwright + <video> element capture (no subprocess)
-from scripts.douyin_dl_inline import DouyinDownloader, _is_placeholder_src
+from scripts.douyin_dl_inline import DouyinDownloader
+from scripts.utils import is_placeholder_src as _is_placeholder_src
 
 
 AWEME_RE = re.compile(r"(?<!\d)(\d{15,25})(?!\d)")
@@ -65,6 +66,28 @@ def load_config(path: Path) -> dict[str, Any]:
         return json.load(f)
 
 
+def _warn_plaintext_keys(config: dict[str, Any]) -> None:
+    """检测配置中非空的明文密钥字段并告警（ENGINEERING §2.1 防倒退）。"""
+    candidates = {
+        "transcribe": [
+            "xfyun_api_key", "xfyun_api_secret",
+            "tencent_secret_id", "tencent_secret_key",
+            "ali_api_key",
+        ],
+        "llm": ["api_key"],
+    }
+    found: list[str] = []
+    for section, keys in candidates.items():
+        sec = config.get(section) or {}
+        for key in keys:
+            if str(sec.get(key, "") or "").strip():
+                found.append(f"{section}.{key}")
+    if found:
+        logging.warning(
+            "检测到明文密钥字段（建议改用环境变量 *_env）：%s", ", ".join(found)
+        )
+
+
 def ensure_dir(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True)
     return path
@@ -72,6 +95,9 @@ def ensure_dir(path: Path) -> Path:
 
 def setup_context(config_path: Path) -> RunContext:
     config = load_config(config_path)
+    # 明文 key 启动告警（ENGINEERING §2.1 防倒退）：key 字段非空即告警，
+    # 提醒应走 *_env 环境变量，避免生产密钥落盘配置文件。
+    _warn_plaintext_keys(config)
     log_dir = ensure_dir(Path(config["runtime"]["log_dir"]))
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
     date_id = datetime.now().strftime("%Y-%m-%d")
@@ -156,28 +182,43 @@ def init_db(ctx: RunContext) -> None:
         )
 
 
-def reset_failed_jobs(ctx: RunContext) -> int:
-    """重置 DB 中所有可重试的失败记录为 'downloaded'，使其可以被重新处理。
+def reset_failed_jobs(ctx: RunContext) -> tuple[int, list[str]]:
+    """重置失败记录以便重试。
 
-    返回重置的记录数。
+    返回 (重置的转写/入库失败条数, 待重新下载的 URL 列表)。
+
+    - 转写/入库失败（failed / failed_retryable）：文件在磁盘，重置为
+      'downloaded' 让 process_downloaded_media 重新处理。
+    - 下载失败（failed_download）：磁盘无文件，无法靠扫描重试，改为把
+      其 source_url 收集进返回列表，由调用方加入下载列表重新下载。
     """
     now = datetime.now().isoformat(timespec="seconds")
+    retry_urls: list[str] = []
     with sqlite3.connect(ctx.state_db) as conn:
         rows = conn.execute(
             "SELECT id, aweme_id, media_path, error_message FROM jobs WHERE status IN ('failed', 'failed_retryable')"
         ).fetchall()
         if not rows:
-            logging.info("没有失败记录需要重置")
-            emit(ctx, "retry_failed_empty")
-            return 0
-        for row in rows:
-            conn.execute(
-                "UPDATE jobs SET status = 'downloaded', error_message = '', updated_at = ? WHERE id = ?",
-                (now, row[0]),
-            )
-        logging.info("已重置 %d 条失败记录为 downloaded", len(rows))
-        emit(ctx, "retry_failed_reset", count=len(rows), aweme_ids=[r[1] for r in rows])
-    return len(rows)
+            logging.info("没有转写/入库失败记录需要重置")
+        else:
+            for row in rows:
+                conn.execute(
+                    "UPDATE jobs SET status = 'downloaded', error_message = '', updated_at = ? WHERE id = ?",
+                    (now, row[0]),
+                )
+            logging.info("已重置 %d 条转写/入库失败记录为 downloaded", len(rows))
+            emit(ctx, "retry_failed_reset", count=len(rows), aweme_ids=[r[1] for r in rows])
+
+        # 下载失败：收集 source_url 用于重新下载，并清理占位记录
+        dl_rows = conn.execute(
+            "SELECT aweme_id, source_url FROM jobs WHERE status = 'failed_download' AND source_url != ''"
+        ).fetchall()
+        if dl_rows:
+            retry_urls = [r[1] for r in dl_rows]
+            conn.execute("DELETE FROM jobs WHERE status = 'failed_download'")
+            logging.info("收集 %d 条下载失败待重试的 URL", len(dl_rows))
+            emit(ctx, "retry_download_collected", count=len(dl_rows), urls=retry_urls)
+    return len(rows), retry_urls
 
 
 def mark_stale_processing_jobs(ctx: RunContext, max_age_seconds: int = 1800) -> int:
@@ -328,6 +369,24 @@ def _read_cookie_json(path: Path) -> dict[str, str]:
 def _write_cookie_json(path: Path, cookies: dict[str, str]) -> None:
     ensure_dir(path.parent)
     path.write_text(json.dumps(cookies, ensure_ascii=False, indent=2), encoding="utf-8")
+    _restrict_file_permissions(path)
+
+
+def _restrict_file_permissions(path: Path) -> None:
+    """Windows 上把 cookie 文件 ACL 收紧为当前用户可读写（ENGINEERING §2.2 P0-2）。"""
+    if os.name != "nt":
+        return
+    try:
+        import subprocess as _sp
+
+        # 移除继承，仅保留当前用户（Domain\user）与 SYSTEM/Administrators
+        _sp.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{os.getlogin()}:F"],
+            capture_output=True, timeout=10,
+        )
+        logging.debug("cookie 文件权限已收紧: %s", path)
+    except Exception as exc:  # noqa: BLE001 - 权限收紧失败不应导致写入失败
+        logging.warning("cookie 文件权限收紧失败 %s: %s", path, exc)
 
 
 def scrub_cookie_block(yaml_text: str) -> str:
@@ -1246,6 +1305,17 @@ def _download_single_video(
 
     emit(ctx, "inline_download_failed", aweme_id=aweme_id,
          reason=f"下载失败（已重试 {max_attempts} 次）")
+    # 下载失败落库：记录 aweme_id + 源 URL，便于"失败重试"重新下载。
+    # media_path 用占位路径（磁盘无文件），process_downloaded_media 不会处理它，
+    # 但 reset_failed_jobs 会据此收集 source_url 加入重试下载列表。
+    db_upsert(
+        ctx,
+        Path("downloads") / "_failed_download" / aweme_id,
+        "failed_download",
+        aweme_id=aweme_id,
+        source_url=target_url,
+        error_message=f"下载失败（已重试 {max_attempts} 次）",
+    )
     return 0
 
 
@@ -2482,7 +2552,10 @@ def main() -> int:
 
         # 重试失败记录：重置 DB 状态后正常跑
         if args.retry_failed:
-            reset_failed_jobs(ctx)
+            _, retry_urls = reset_failed_jobs(ctx)
+            if retry_urls:
+                logging.info("将重新下载 %d 条下载失败的视频", len(retry_urls))
+                urls_override = list(urls_override) + retry_urls
         else:
             mark_stale_processing_jobs(ctx)
 
@@ -2499,6 +2572,9 @@ def main() -> int:
                 run_downloader(ctx, downloader_config)
 
         stats = process_downloaded_media(ctx, skip_transcribe=args.skip_transcribe)
+        # 弹窗统计：把内嵌下载器的下载失败并入 failed，避免 GUI 用 stats 覆盖时吞掉下载失败数
+        if dl_failed:
+            stats = {**stats, "failed": stats["failed"] + dl_failed, "dl_failed": dl_failed}
         if stats["failed"] > 0 and stats["exported"] == 0:
             emit(ctx, "run_failed", error="所有媒体处理都失败了", stats=stats)
             return 2

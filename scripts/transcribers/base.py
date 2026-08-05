@@ -45,6 +45,25 @@ class Transcriber(ABC):
         self.config = config
         self._initialized = False
 
+    # -- secret resolution ----------------------------------------------------
+    # 统一规则：环境变量优先，配置里的明文 key 仅作 fallback，且一旦使用明文就告警。
+    # 与 AGENTS.md/ENGINEERING.md 声明的"必须从 *_env 读、不从 JSON 读"保持一致，
+    # 防止将来有人把生产 key 填回配置文件后，静默退回明文读取路径。
+
+    @staticmethod
+    def _resolve_secret(config: dict[str, Any], plain_key: str, env_key: str, default_env: str) -> str:
+        env_name = str(config.get(env_key) or default_env or "").strip()
+        env_val = os.environ.get(env_name, "").strip() if env_name else ""
+        if env_val:
+            return env_val
+        plain_val = str(config.get(plain_key, "") or "").strip()
+        if plain_val:
+            import logging
+            logging.getLogger(__name__).warning(
+                "配置项 %s 使用了明文密钥，建议改用环境变量 %s", plain_key, env_name or default_env
+            )
+        return plain_val
+
     @abstractmethod
     def initialize(self) -> bool:
         """初始化转写器。返回 True 表示初始化成功。"""

@@ -1,4 +1,4 @@
-﻿"""QProcess wrapper for scripts/douyin_kb_worker.py."""
+"""QProcess wrapper for scripts/douyin_kb_worker.py."""
 
 from __future__ import annotations
 
@@ -180,6 +180,10 @@ class PipelineWorker(QObject):
 
     def _on_finished(self, exit_code: int, status) -> None:  # type: ignore[override]
         self._stop_watcher()
+        # 子进程结束前可能还有未轮询完的 events.jsonl（run_finished 的权威 stats）。
+        # 同步强制读一次，确保 GUI 弹窗的"成功/失败/跳过"统计取到 worker 权威值，
+        # 而不是回退到事件累加计数（可能因竞态漏计 download 阶段失败）。
+        self._poll_events_file()
         if exit_code == 0:
             summary = "任务执行完成"
         else:

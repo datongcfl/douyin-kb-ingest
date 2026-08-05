@@ -27,10 +27,9 @@ class AliASRTranscriber(Transcriber):
 
     def __init__(self, config: dict[str, Any]):
         super().__init__(config)
-        self._api_key = str(
-            config.get("ali_api_key", "")
-            or os.environ.get(config.get("ali_api_key_env", "") or "DASHSCOPE_API_KEY", "")
-        ).strip()
+        self._api_key = self._resolve_secret(
+            config, "ali_api_key", "ali_api_key_env", "DASHSCOPE_API_KEY"
+        )
         self._model = str(config.get("ali_model", "fun-asr")).strip()
 
     def initialize(self) -> bool:
