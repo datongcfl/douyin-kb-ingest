@@ -24,11 +24,15 @@ from PySide6.QtGui import QAction, QFontDatabase, QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -842,7 +846,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _show_failed_dialog(self) -> None:
-        """显示失败记录对话框，支持重试。"""
+        """显示失败记录对话框，支持直接重试。"""
         import sqlite3
 
         db_path = PIPELINE_ROOT / "state" / "jobs.sqlite"
@@ -853,7 +857,7 @@ class MainWindow(QMainWindow):
         try:
             conn = sqlite3.connect(str(db_path))
             rows = conn.execute(
-                "SELECT aweme_id, title, error_message, updated_at, media_path "
+                "SELECT aweme_id, title, error_message, updated_at "
                 "FROM jobs WHERE status IN ('failed', 'failed_retryable', 'failed_download') ORDER BY updated_at DESC"
             ).fetchall()
             conn.close()
@@ -865,25 +869,37 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "失败重试", "没有失败记录，一切正常！")
             return
 
-        # 构建显示文本
-        lines = [f"共 {len(rows)} 条失败记录：\n"]
+        # 可滚动对话框：列表常驻可见，底部按钮不被长文本挤出屏幕
+        dlg = QDialog(self)
+        dlg.setWindowTitle("失败重试")
+        dlg.resize(620, 420)
+        lay = QVBoxLayout(dlg)
+        header = QLabel(f"共 {len(rows)} 条失败记录，点「立即重试」将重置这些记录并重新处理：")
+        header.setWordWrap(True)
+        lay.addWidget(header)
+
+        list_widget = QListWidget(dlg)
         for i, row in enumerate(rows, 1):
             aweme_id = row[0] or "未知"
             title = row[1] or "无标题"
             error = (row[2] or "未知错误")[:80]
             updated = row[3] or ""
-            lines.append(f"{i}. {title}\n   抖音ID: {aweme_id}\n   错误: {error}\n   时间: {updated}\n")
+            item = QListWidgetItem(
+                f"{i}. {title}\n   抖音ID: {aweme_id}\n   错误: {error}\n   时间: {updated}"
+            )
+            list_widget.addItem(item)
+        lay.addWidget(list_widget)
 
-        lines.append("\n点「重试」将重置这些记录并重新处理。")
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, dlg)
+        ok_btn = buttons.button(QDialogButtonBox.Ok)
+        cancel_btn = buttons.button(QDialogButtonBox.Cancel)
+        ok_btn.setText("立即重试")
+        cancel_btn.setText("关闭")
+        buttons.accepted.connect(dlg.accept)  # type: ignore[attr-defined]
+        buttons.rejected.connect(dlg.reject)  # type: ignore[attr-defined]
+        lay.addWidget(buttons)
 
-        reply = QMessageBox.question(
-            self,
-            "失败重试",
-            "\n".join(lines),
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if reply != QMessageBox.Yes:
+        if dlg.exec() != QDialog.Accepted:
             return
 
         # 如果有 worker 在跑，先停掉
