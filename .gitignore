@@ -18,3 +18,15 @@ last_run_status.txt
 *.log
 state/*.bak*
 state/.last_full_run
+
+# 第三方二进制：ffmpeg 体积过大(单文件>100MB 超 GitHub 限制)，不纳入版本控制
+# 需自行下载 ffmpeg 到 _tools/ffmpeg/bin/，见 README
+_tools/ffmpeg/
+
+# 运行期产物（含个人采集数据/清理清单），不进版本控制
+# 清理清单、失败记录（含本机绝对路径与视频标题）
+_logs/
+# 每日采集日报（个人运行数据）
+daily_digest/
+# 临时数据库检查脚本
+_tmp_db_check.py

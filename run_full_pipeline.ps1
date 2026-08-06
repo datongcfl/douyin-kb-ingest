@@ -21,7 +21,8 @@ chcp 65001 >$null 2>&1
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $WorkerScript = Join-Path $Root "scripts\douyin_kb_worker.py"
 $ConfigPath = if ($Config) { $Config } else { Join-Path $Root "config\kb_ingest.json" }
-$ScheduledRun = "D:\福昶工作目录\知识库\90_元信息\kb_scheduled_run.py"
+# 外部知识库调度脚本（可另设 KB_SCHEDULER 环境变量覆盖）
+$ScheduledRun = if ($env:KB_SCHEDULER) { $env:KB_SCHEDULER } else { "" }
 
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host "  抖音知识库全自动管线 v0.5" -ForegroundColor Cyan
@@ -53,8 +54,12 @@ if ($exitCode -ne 0) {
 # ── 步骤 2: 知识库扫描 ──
 Write-Host "`n[2/3] Inbox Scan..." -ForegroundColor Yellow
 try {
-    $null = & python $ScheduledRun --mode scan 2>&1
-    Write-Host "[Scan] Done" -ForegroundColor Green
+    if ($ScheduledRun -and (Test-Path $ScheduledRun)) {
+        $null = & python $ScheduledRun --mode scan 2>&1
+        Write-Host "[Scan] Done" -ForegroundColor Green
+    } else {
+        Write-Host "[Scan] 跳过: 未配置外部知识库调度脚本 (KB_SCHEDULER)" -ForegroundColor DarkYellow
+    }
 } catch {
     Write-Host "[Scan] Error: $_" -ForegroundColor Red
 }
@@ -62,8 +67,12 @@ try {
 # ── 步骤 3: 规则化自动晋升 ──
 Write-Host "`n[3/3] Auto-Promote..." -ForegroundColor Yellow
 try {
-    $promoteOutput = & python $ScheduledRun --mode promote 2>&1 | Out-String
-    Write-Host "[Promote] Done" -ForegroundColor Green
+    if ($ScheduledRun -and (Test-Path $ScheduledRun)) {
+        $promoteOutput = & python $ScheduledRun --mode promote 2>&1 | Out-String
+        Write-Host "[Promote] Done" -ForegroundColor Green
+    } else {
+        Write-Host "[Promote] 跳过: 未配置外部知识库调度脚本 (KB_SCHEDULER)" -ForegroundColor DarkYellow
+    }
 } catch {
     Write-Host "[Promote] Error: $_" -ForegroundColor Red
 }
@@ -106,7 +115,7 @@ Write-Host "Result: $statusFile" -ForegroundColor Gray
 }
 
 # 知识库侧的日志
-$kbLog = "D:\福昶工作目录\知识库\90_元信息\auto_promote.log"
-if (Test-Path $kbLog) {
+$kbLog = if ($env:KB_SCHEDULER) { Join-Path (Split-Path -Parent $env:KB_SCHEDULER) "auto_promote.log" } else { "" }
+if ($kbLog -and (Test-Path $kbLog)) {
     Write-Host "蒸馏日志: $kbLog" -ForegroundColor Gray
 }

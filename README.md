@@ -1,4 +1,4 @@
-﻿# 抖音知识库入库工具
+# 抖音知识库入库工具
 
 将抖音视频自动下载、转录、归档到知识库的本地工具。支持 GUI 桌面快捷方式启动和命令行运行。
 
@@ -64,7 +64,7 @@
 ### 方式二：命令行
 
 ```powershell
-cd D:\福昶工作目录\抖音采集\douyin_kb_ingest
+cd <项目目录>
 .\run_douyin_kb.ps1
 ```
 
@@ -89,7 +89,7 @@ cd D:\福昶工作目录\抖音采集\douyin_kb_ingest
 
 ## Cookie 机制
 
-Cookie 存储位置：`D:\福昶工作目录\_tools\douyin-downloader\config\cookies.json`
+Cookie 存储位置：`config\cookies.json`（需自行配置，不进版本控制）
 
 这是一个完整的 Cookie JSON 文件，包含 `sessionid`、`msToken`、`ttwid` 等字段。内嵌下载器启动时从此文件加载 Cookie 注入 Playwright 浏览器上下文。
 

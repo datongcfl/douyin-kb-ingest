@@ -34,7 +34,7 @@ $env:XFYUN_SECRET_KEY="你的SecretKey"
 ## 配置检查
 
 ```powershell
-cd D:\福昶工作目录\抖音采集\douyin_kb_ingest
+cd <项目目录>
 python scripts\check_transcriber.py --config config\kb_ingest.json --provider xfyun --no-call
 ```
 

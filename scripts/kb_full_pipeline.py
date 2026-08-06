@@ -22,7 +22,8 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-VAULT = Path("D:/福昶工作目录/知识库")
+# 外部知识库根路径（本机部署时可设环境变量 KB_VAULT 覆盖）
+VAULT = Path(os.environ.get("KB_VAULT", "D:/知识库"))
 INBOX = VAULT / "01_Inbox"
 OUTPUT_DIR = VAULT / "04_输出" / "知识蒸馏"
 NOTES_DIR = VAULT / "02_笔记"

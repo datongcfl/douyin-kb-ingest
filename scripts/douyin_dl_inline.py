@@ -91,8 +91,12 @@ class DouyinDownloader:
         # 2026-07-30: Edge 复用方案 — 启动临时 msedge 复用用户 Edge 已登录态,
         # 解决 "cookies.local.json 缺失 / 已过期" 问题. 不打扰用户 Edge 主窗口.
         self.reuse_edge_user_data = reuse_edge_user_data
+        # 动态定位 Edge User Data（LOCALAPPDATA 环境变量），避免硬编码本机用户名
+        _local_appdata = os.environ.get("LOCALAPPDATA", "")
         self.edge_user_data_src = edge_user_data_src or (
-            r"C:\Users\Administrator\AppData\Local\Microsoft\Edge\User Data"
+            str(Path(_local_appdata) / "Microsoft" / "Edge" / "User Data")
+            if _local_appdata
+            else r"C:\Users\<USER>\AppData\Local\Microsoft\Edge\User Data"
         )
         self.edge_exe_path = edge_exe_path or (
             r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"

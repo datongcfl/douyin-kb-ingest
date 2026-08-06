@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -28,9 +29,10 @@ WORKER = ROOT / "scripts" / "douyin_kb_worker.py"
 CONFIG = ROOT / "config" / "kb_ingest.json"
 LOG_PATH = ROOT / "logs" / "scheduled_run.log"
 LAST_RUN = ROOT / "state" / ".last_full_run"
-KB_SCHEDULER = Path(r"D:\福昶工作目录\知识库\90_元信息\kb_scheduled_run.py")
 DIGEST_DIR = ROOT / "daily_digest"
-KB_VAULT = Path(r"D:\福昶工作目录\知识库")
+# 外部知识库路径（本机部署时可设环境变量 KB_SCHEDULER / KB_VAULT 覆盖）
+KB_SCHEDULER = Path(os.environ.get("KB_SCHEDULER", "")) if os.environ.get("KB_SCHEDULER") else None
+KB_VAULT = Path(os.environ.get("KB_VAULT", "")) if os.environ.get("KB_VAULT") else None
 
 
 def log(msg: str) -> None:
@@ -153,8 +155,8 @@ def _check_alerts() -> list[str]:
     if (ROOT / "state" / "risk_control.flag").exists():
         alerts.append("触发风控（连续下载失败），建议暂停采集 1-2 天")
     # 投递区
-    dropzone = KB_VAULT / "_dropzone"
-    if not dropzone.exists():
+    dropzone = KB_VAULT / "_dropzone" if KB_VAULT else None
+    if dropzone is None or not dropzone.exists():
         alerts.append("知识库投递区丢失（kb_collector 报 NO_DROPZONE），请运行 kb_collector.py setup")
     # 讯飞连续失败
     provider = _parse_provider_status()
@@ -207,8 +209,8 @@ def generate_daily_digest() -> None:
     kb_promoted = 0
     kb_review = 0
     kb_held = 0
-    kb_sched_log = KB_VAULT / "90_元信息" / "scheduled_run.log"
-    if kb_sched_log.exists():
+    kb_sched_log = KB_VAULT / "90_元信息" / "scheduled_run.log" if KB_VAULT else None
+    if kb_sched_log and kb_sched_log.exists():
         for line in reversed(kb_sched_log.read_text(encoding="utf-8").splitlines()):
             if "SUMMARY promoted=" in line:
                 m = re.search(
@@ -372,7 +374,7 @@ def run_full(force: bool = False) -> None:
     # 2. 联动知识库：扫描 → 晋升 → 打扫
     #    不用 --mode full：full 有"每日幂等"，当天跑过就跳过，会导致新落入的
     #    笔记得不到及时处理。scan/promote/govern 各自无幂等限制，可放心调用。
-    if KB_SCHEDULER.exists():
+    if KB_SCHEDULER and KB_SCHEDULER.exists():
         run([sys.executable, KB_SCHEDULER, "--mode", "scan"])
         run([sys.executable, KB_SCHEDULER, "--mode", "promote"])
         run([sys.executable, KB_SCHEDULER, "--mode", "govern"])
