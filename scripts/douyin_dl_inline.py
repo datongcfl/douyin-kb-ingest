@@ -201,6 +201,8 @@ class DouyinDownloader:
             "--headless=new",
             "--no-sandbox",
             "--disable-gpu",
+            "--window-position=-32000,-32000",
+            "--window-size=1,1",
             f"--remote-debugging-port={self.edge_debug_port}",
             f"--user-data-dir={tmp_root}",
             "--no-first-run",
