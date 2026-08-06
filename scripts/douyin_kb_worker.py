@@ -1983,13 +1983,14 @@ def write_obsidian_note(
         categories_yaml = ""
 
     model_name = info.get("model", "sensevoice-sm")
+    owner = ctx.config.get("knowledge_base", {}).get("owner", "用户")
     content = f"""---
 title: "{title.replace('"', "'")}"
 source: "{source_url}"
 source_id: "{aweme_id}"
 source_path: "{str(media_path)}"
 created: "{created_iso}"
-owner: 福昶
+owner: {owner}
 verify_by_date: "{verify_iso}"
 current_status: active_context
 status: draft
