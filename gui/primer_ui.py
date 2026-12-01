@@ -136,6 +136,31 @@ class UrlTextEdit(QTextEdit):
         super().dropEvent(event)
 
 
+class ClickableLabel(QLabel):
+    """可点击的状态徽章；支持鼠标和键盘触发。"""
+
+    clicked = Signal()
+
+    def __init__(self, text: str = "", parent=None) -> None:
+        super().__init__(text, parent)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event) -> None:  # type: ignore[override]
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self.clicked.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class PrimerShellMixin:
     """把 MainWindow 的界面替换为 Primer 外壳。"""
 
@@ -196,19 +221,25 @@ class PrimerShellMixin:
 
         top.addStretch(1)
 
-        self._engine_badge = QLabel("SenseVoice")
+        self._engine_badge = ClickableLabel("SenseVoice")
         self._engine_badge.setObjectName("StatusChip")
-        self._engine_badge.setToolTip("当前语音转录引擎")
+        self._engine_badge.setToolTip("当前语音转录引擎；点击打开设置中的转写配置")
+        self._engine_badge.setAccessibleName("当前语音转录引擎，点击打开转写设置")
+        self._engine_badge.clicked.connect(self._open_engine_settings)
         top.addWidget(self._engine_badge)
 
-        self._cookie_status_label = QLabel("Cookie · 检测中")
+        self._cookie_status_label = ClickableLabel("Cookie · 检测中")
         self._cookie_status_label.setObjectName("StatusChip")
-        self._cookie_status_label.setToolTip("抖音网页版登录 Cookie 状态")
+        self._cookie_status_label.setToolTip("登录 Cookie 状态；点击打开运行与日志")
+        self._cookie_status_label.setAccessibleName("登录 Cookie 状态，点击打开运行与日志")
+        self._cookie_status_label.clicked.connect(self._open_cookie_entry)
         top.addWidget(self._cookie_status_label)
 
-        self._sched_badge = QLabel("定时任务：已关闭")
+        self._sched_badge = ClickableLabel("定时任务：已关闭")
         self._sched_badge.setObjectName("StatusChip")
-        self._sched_badge.setToolTip("Windows 定时任务状态")
+        self._sched_badge.setToolTip("Windows 定时任务状态；点击打开运行与日志")
+        self._sched_badge.setAccessibleName("定时任务状态，点击打开运行与日志")
+        self._sched_badge.clicked.connect(self._open_logs_entry)
         top.addWidget(self._sched_badge)
 
         self._theme_btn = QPushButton("◐")
@@ -266,6 +297,28 @@ class PrimerShellMixin:
                     btn.setChecked(True)
                 return
         self._pages.setCurrentIndex(index)
+
+    def _open_logs_entry(self) -> None:
+        """打开运行与日志（定时任务、Cookie、日志入口）。"""
+        self._switch_page(1)
+        btn = self._nav_group.button(1)
+        if btn is not None:
+            btn.setChecked(True)
+
+    def _open_cookie_entry(self) -> None:
+        """打开运行与日志，并刷新 Cookie 状态。"""
+        self._open_logs_entry()
+        if hasattr(self, "_check_cookie_status"):
+            self._check_cookie_status()
+
+    def _open_engine_settings(self) -> None:
+        """打开设置页并定位到转写通用分组。"""
+        self._switch_page(2)
+        btn = self._nav_group.button(2)
+        if btn is not None:
+            btn.setChecked(True)
+        if hasattr(self, "_settings_page"):
+            self._settings_page.focus_key("transcribe.provider")
 
     # ------------------------------------------------------------------
     # 工作台

@@ -122,6 +122,14 @@ QLabel#StatusChip {
     color: $fg_muted;
     font-size: 11px;
 }
+QLabel#StatusChip:hover {
+    background: $muted;
+    border-color: $border_control;
+    color: $fg;
+}
+QLabel#StatusChip:focus {
+    border-color: $focus;
+}
 QPushButton#IconButton {
     background: $bg;
     border: 1px solid $border_control;

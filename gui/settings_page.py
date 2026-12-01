@@ -458,6 +458,18 @@ class SettingsPage(QWidget):
         if chosen:
             edit.setText(chosen)
 
+    def focus_key(self, key: str) -> bool:
+        """切到包含指定配置键的分组，并把焦点放到控件上。"""
+        index = self._field_group_index.get(key)
+        if index is None:
+            return False
+        self._nav.setCurrentRow(index)
+        self._stack.setCurrentIndex(index)
+        field = self._fields.get(key)
+        if field is not None:
+            field.setFocus()
+        return True
+
     def _jump_to_search(self, text: str) -> None:
         key = text.strip()
         if key.endswith(")") and "(" in key:
