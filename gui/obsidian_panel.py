@@ -116,12 +116,19 @@ class ObsidianPanel(QWidget):
         self._table.customContextMenuRequested.connect(self._on_context_menu)
         self._table.doubleClicked.connect(self._on_double_click)
 
+        self._table.setAccessibleName("Obsidian 归档笔记")
         header = self._table.horizontalHeader()
         header.setStretchLastSection(True)
         header.setSectionResizeMode(0, QHeaderView.Stretch)
         header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
 
         layout.addWidget(self._table)
+
+        self._empty = QLabel("还没有归档笔记\n完成一次入库后，这里会显示 Markdown 文件。")
+        self._empty.setObjectName("EmptyHint")
+        self._empty.setAlignment(Qt.AlignCenter)
+        self._empty.setWordWrap(True)
+        layout.addWidget(self._empty, 1)
         self._build_empty_table_model()
 
     def set_vault(self, vault: Optional[Path], subfolder: str = "") -> None:
@@ -132,8 +139,17 @@ class ObsidianPanel(QWidget):
     def refresh(self) -> None:
         root = self._root()
         count = self._model.refresh(root)
-        self._count_label.setText(f"{count} 个笔记" if root and root.exists() else "(目录不存在)")
+        root_exists = root is not None and root.exists()
+        self._count_label.setText(f"{count} 个笔记" if root_exists else "(目录不存在)")
         self._refresh_table_model()
+        self._table.setVisible(count > 0)
+        self._empty.setVisible(count == 0)
+        if count == 0:
+            self._empty.setText(
+                "归档目录尚未创建\n完成一次入库后会自动创建并显示笔记。"
+                if not root_exists
+                else "还没有归档笔记\n完成一次入库后，这里会显示 Markdown 文件。"
+            )
         self.refresh_requested.emit()
 
     # ------------------------------------------------------------------

@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$Login,
     [switch]$SkipDownload,
     [switch]$SkipTranscribe,

@@ -1,4 +1,4 @@
-"""抖音知识库入库工具的 PySide6 GUI 前端。
+"""抖音采集的 PySide6 GUI 前端。
 
 入口::
     python -m gui.app

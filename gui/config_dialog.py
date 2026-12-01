@@ -48,14 +48,14 @@ _FIELD_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
         ("downloader.show_warnings",         "显示警告", "bool"),
     ]),
     ("转写-通用", [
-        ("transcribe.provider",              "转录 Provider (选完去对应标签页配密钥)", "combo:xfyun|tencent|aliyun|local"),
-        ("transcribe.fallback_provider",     "降级 Provider", "combo:none|local|xfyun"),
+        ("transcribe.provider",              "主转写引擎", "combo:local_sensevoice|xfyun_asr|ali_asr|tencent_asr"),
+        ("transcribe.fallback_provider",     "降级引擎", "combo:none|local_sensevoice|xfyun_asr|tencent_asr"),
         ("transcribe.allow_local_fallback",  "允许本地兜底", "bool"),
         ("transcribe.language",              "语言", "combo:zh|en|autodialect"),
         ("transcribe.preprocess_audio",      "预处理音频 (ffmpeg)", "bool"),
         ("transcribe.ffmpeg_path",           "FFmpeg 路径", "text"),
         ("transcribe.chunk_seconds",         "分段秒数", "text"),
-        ("transcribe.max_duration_seconds",  "最大时长秒数 (0=不限)", "text"),
+        ("transcribe.max_duration_seconds",  "最大时长（秒）", "text"),
         ("transcribe.device",                "计算设备", "combo:cpu|cuda|auto"),
     ]),
     ("转写-讯飞", [
@@ -88,8 +88,8 @@ _FIELD_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
         ("llm.max_tokens",                   "最大 Token 数", "text"),
         ("llm.temperature",                  "温度 (0-2)", "text"),
         ("llm.ollama_model",                "Ollama 模型名", "text"),
-        ("llm.prompt_template",             "长文本提示词模板 (留空=默认)", "text"),
-        ("llm.short_prompt_template",       "短文本提示词模板 (留空=默认)", "text"),
+        ("llm.prompt_template",             "长文本提示词模板", "multiline"),
+        ("llm.short_prompt_template",       "短文本提示词模板", "multiline"),
     ]),
     ("知识库", [
         ("knowledge_base.inbox_dir",         "Inbox 目录", "dir"),
@@ -102,169 +102,95 @@ _FIELD_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
     ]),
 ]
 
+PROVIDER_ALIASES = {
+    "local": "local_sensevoice",
+    "sensevoice": "local_sensevoice",
+    "local_sensevoice": "local_sensevoice",
+    "xfyun": "xfyun_asr",
+    "xunfei": "xfyun_asr",
+    "xfyun_asr": "xfyun_asr",
+    "ali": "ali_asr",
+    "aliyun": "ali_asr",
+    "dashscope": "ali_asr",
+    "ali_asr": "ali_asr",
+    "tencent": "tencent_asr",
+    "tx": "tencent_asr",
+    "tencent_asr": "tencent_asr",
+    "none": "none",
+}
+
+
+def canonical_provider(value) -> str:
+    text = str(value or "").strip()
+    return PROVIDER_ALIASES.get(text.lower(), text)
+
+
+SECRET_KEYS = {
+    "transcribe.xfyun_api_key",
+    "transcribe.xfyun_api_secret",
+    "transcribe.tencent_secret_key",
+    "transcribe.ali_api_key",
+    "llm.api_key",
+}
+
+COMBO_LABELS = {
+    "downloader.mode": {
+        "like": "喜欢列表",
+        "post": "作品",
+        "collect": "收藏",
+        "video": "单条链接",
+    },
+    "downloader.downloader_mode": {
+        "inline": "内嵌（推荐）",
+        "subprocess": "外部进程",
+    },
+    "transcribe.language": {
+        "zh": "中文",
+        "en": "英文",
+        "autodialect": "自动识别",
+    },
+    "transcribe.device": {
+        "cpu": "CPU",
+        "cuda": "GPU",
+        "auto": "自动",
+    },
+    "transcribe.xfyun_language": {
+        "autodialect": "自动方言",
+        "autominor": "自动中英混合",
+    },
+    "transcribe.ali_model": {
+        "fun-asr": "Fun-ASR",
+        "paraformer-v2": "Paraformer v2",
+    },
+    "llm.backend": {
+        "deepseek": "DeepSeek",
+        "claude": "Claude",
+        "ollama": "Ollama",
+        "auto": "自动",
+    },
+}
+
 
 class ConfigDialog(QDialog):
+    """兼容壳：旧配置弹窗已废弃，配置统一在设置页编辑。"""
+
     def __init__(
         self,
         parent: Optional[QWidget] = None,
         path: Optional[Path] = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("编辑配置")
-        self.resize(820, 700)
-
-        self._path = path
-        self._fields: dict[str, QLineEdit | QCheckBox | QComboBox] = {}
-        self._field_labels: dict[str, QLabel] = {}
-        self._field_wraps: dict[str, QWidget] = {}
-        self._saved: Optional[Path] = None
-
-        self._build_ui()
-        if self._path and self._path.exists():
-            self._load()
-
-    def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
-
-        # 搜索框
-        search_layout = QHBoxLayout()
-        search_layout.addWidget(QLabel("搜索:"))
-        self._search_edit = QLineEdit()
-        self._search_edit.setPlaceholderText("输入关键词过滤配置项…")
-        self._search_edit.textChanged.connect(self._on_search_changed)
-        search_layout.addWidget(self._search_edit)
-        layout.addLayout(search_layout)
-
-        self._tab_widget = QTabWidget()
-
-        for tab_name, fields in _FIELD_GROUPS:
-            tab = QWidget()
-            form = QFormLayout(tab)
-            for key, label, kind in fields:
-                lbl = QLabel(label + ":")
-                if kind.startswith("combo:"):
-                    choices = kind[6:].split("|")
-                    edit = QComboBox()
-                    edit.addItems(choices)
-                    edit.setMinimumWidth(200)
-                    form.addRow(lbl, edit)
-                    self._field_wraps[key] = edit
-                elif kind == "dir":
-                    edit = QLineEdit()
-                    edit.setMinimumWidth(400)
-                    wrap = QHBoxLayout()
-                    wrap.addWidget(edit)
-                    btn = QPushButton("浏览...")
-                    btn.clicked.connect(lambda _c, e=edit: self._browse_dir(e))
-                    wrap.addWidget(btn)
-                    wrap_w = QWidget()
-                    wrap_w.setLayout(wrap)
-                    form.addRow(lbl, wrap_w)
-                    self._field_wraps[key] = wrap_w
-                elif kind == "bool":
-                    edit = QCheckBox()
-                    form.addRow(lbl, edit)
-                    self._field_wraps[key] = edit
-                else:
-                    edit = QLineEdit()
-                    edit.setMinimumWidth(400)
-                    form.addRow(lbl, edit)
-                    self._field_wraps[key] = edit
-                self._fields[key] = edit
-                self._field_labels[key] = lbl
-            self._tab_widget.addTab(tab, tab_name)
-
-        layout.addWidget(self._tab_widget)
-
-        btns = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        btns.accepted.connect(self._on_save)
-        btns.rejected.connect(self.reject)
-        layout.addWidget(btns)
-
-    def _on_search_changed(self, text: str) -> None:
-        text = text.strip().lower()
-        for key, label in self._field_labels.items():
-            match = not text or text in label.text().lower() or text in key.lower()
-            label.setVisible(match)
-            wrap = self._field_wraps.get(key)
-            if wrap:
-                wrap.setVisible(match)
-
-    def _browse_dir(self, edit: QLineEdit) -> None:
-        d = QFileDialog.getExistingDirectory(self, "选择目录", edit.text())
-        if d:
-            edit.setText(d)
-
-    def _load(self) -> None:
-        try:
-            cfg = json.loads(self._path.read_text(encoding="utf-8"))
-        except Exception as exc:
-            QMessageBox.warning(self, "配置读取失败", str(exc))
-            return
-
-        for key, edit in self._fields.items():
-            val = cfg
-            for part in key.split("."):
-                if isinstance(val, dict):
-                    val = val.get(part, "")
-                else:
-                    val = ""
-            if isinstance(edit, QCheckBox):
-                edit.setChecked(bool(val))
-            elif isinstance(edit, QComboBox):
-                idx = edit.findText(str(val))
-                if idx >= 0:
-                    edit.setCurrentIndex(idx)
-                elif edit.count() > 0:
-                    edit.setCurrentIndex(0)
-            else:
-                edit.setText(str(val) if val is not None else "")
-
-    def _on_save(self) -> None:
-        if self._path is None:
-            p, _ = QFileDialog.getSaveFileName(
-                self, "保存配置文件", "", "JSON (*.json)"
-            )
-            if not p:
-                return
-            self._path = Path(p)
-
-        try:
-            cfg = json.loads(self._path.read_text(encoding="utf-8"))
-        except Exception:
-            QMessageBox.warning(self, "配置读取失败",
-                                f"无法读取配置文件 {self._path}，取消保存。")
-            self.reject()
-            return
-
-        for key, edit in self._fields.items():
-            parts = key.split(".")
-            node = cfg
-            for part in parts[:-1]:
-                node = node.setdefault(part, {})
-            if isinstance(edit, QCheckBox):
-                node[parts[-1]] = edit.isChecked()
-            elif isinstance(edit, QComboBox):
-                node[parts[-1]] = edit.currentText()
-            else:
-                text = edit.text().strip()
-                original = node.get(parts[-1])
-                if isinstance(original, bool):
-                    node[parts[-1]] = text.lower() in {"true", "1", "yes"}
-                elif isinstance(original, (int, float)) and text:
-                    try:
-                        node[parts[-1]] = int(text) if isinstance(original, int) else float(text)
-                    except ValueError:
-                        node[parts[-1]] = text
-                else:
-                    node[parts[-1]] = text
-
-        self._path.write_text(
-            json.dumps(cfg, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
-        self._saved = self._path
-        self.accept()
+        self.setWindowTitle("配置已迁移")
+        self.resize(420, 150)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(12)
+        msg = QLabel("配置已迁移到主窗口的“设置”页。请关闭此窗口，点击顶部“设置”。")
+        msg.setWordWrap(True)
+        lay.addWidget(msg)
+        close_btn = QPushButton("关闭")
+        close_btn.clicked.connect(self.accept)
+        lay.addWidget(close_btn, 0)
 
     def saved_path(self) -> Optional[Path]:
-        return self._saved
+        return None

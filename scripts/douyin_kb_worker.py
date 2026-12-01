@@ -414,7 +414,7 @@ def scrub_cookie_block(yaml_text: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def load_existing_cookies(config_path: Path, repo_dir: Path, cookie_file: Path | None = None) -> dict[str, str]:
+def load_existing_cookies(config_path: Path, repo_dir: Path | None, cookie_file: Path | None = None) -> dict[str, str]:
     cookies: dict[str, str] = {}
     if cookie_file is not None:
         cookies.update(_read_cookie_json(cookie_file))
@@ -429,9 +429,11 @@ def load_existing_cookies(config_path: Path, repo_dir: Path, cookie_file: Path |
     except Exception:
         logging.warning("读取现有 Cookie 失败: %s", config_path)
 
-    cookie_json = repo_dir / "config" / "cookies.json"
-    if cookie_json.exists():
-        cookies.update(_read_cookie_json(cookie_json))
+    # 兼容旧部署：外部下载器存在时仍读取其 Cookie；仓库已移除则跳过。
+    if repo_dir is not None:
+        cookie_json = repo_dir / "config" / "cookies.json"
+        if cookie_json.exists():
+            cookies.update(_read_cookie_json(cookie_json))
 
     return cookies
 
@@ -474,7 +476,8 @@ def write_downloader_config(
     ensure_dir(config_path.parent)
     download_dir = Path(downloader["download_dir"])
     ensure_dir(download_dir)
-    repo_dir = Path(downloader["repo_dir"])
+    repo_value = downloader.get("repo_dir", "")
+    repo_dir = Path(repo_value) if repo_value else None
     cookie_file = downloader.get("cookie_file", "")
     existing_cookies = load_existing_cookies(
         config_path,
@@ -786,7 +789,7 @@ async def _extract_secuid_from_page(page) -> str:
 
 
 async def resolve_profile_url_from_aweme(
-    repo_dir: Path,
+    repo_dir: Path | None,
     downloader_config: Path,
     aweme_url: str,
 ) -> str:
@@ -885,7 +888,8 @@ def resolve_and_save_profile_url(
 ) -> str:
     import asyncio
 
-    repo_dir = Path(ctx.config["downloader"]["repo_dir"])
+    repo_value = ctx.config["downloader"].get("repo_dir", "")
+    repo_dir = Path(repo_value) if repo_value else None
     profile_url = asyncio.run(
         resolve_profile_url_from_aweme(repo_dir, downloader_config, aweme_url)
     )
@@ -977,15 +981,24 @@ def run_subprocess_with_retry(
 
 
 def refresh_cookie(ctx: RunContext, downloader_config: Path) -> None:
-    repo_dir = Path(ctx.config["downloader"]["repo_dir"])
-    cmd = [sys.executable, "-m", "tools.cookie_fetcher", "--config", str(downloader_config)]
-    code = run_subprocess_with_retry(ctx, cmd, repo_dir, "cookie_refresh", retries=1, base_delay_seconds=15, timeout=120)
-    if code != 0:
-        raise RuntimeError(f"cookie refresh failed: exit {code}")
-    migrate_and_scrub_cookies(ctx, downloader_config, repo_dir)
+    """刷新 Cookie：使用内嵌 Playwright 扫码登录，不再依赖外部下载器仓库。"""
+    cookie_file_value = ctx.config["downloader"].get("cookie_file", "")
+    save_to = (
+        _expand_path(cookie_file_value)
+        if cookie_file_value
+        else Path(os.environ.get("APPDATA", ".")) / "douyin_kb_ingest" / "cookies.local.json"
+    )
+    ensure_dir(save_to.parent)
+    print("\n[!] Cookie 已过期或不存在，需要重新登录抖音")
+    cookies = DouyinDownloader.login_interactive(str(save_to))
+    if not cookies:
+        raise RuntimeError("cookie refresh cancelled or failed")
+    _write_cookie_json(save_to, cookies)
+    emit(ctx, "cookie_refreshed", cookie_file=str(save_to), cookie_count=len(cookies))
+    migrate_and_scrub_cookies(ctx, downloader_config)
 
 
-def migrate_and_scrub_cookies(ctx: RunContext, downloader_config: Path, repo_dir: Path) -> None:
+def migrate_and_scrub_cookies(ctx: RunContext, downloader_config: Path, repo_dir: Path | None = None) -> None:
     cookie_file_value = ctx.config["downloader"].get("cookie_file", "")
     if not cookie_file_value:
         return
@@ -1003,9 +1016,10 @@ def migrate_and_scrub_cookies(ctx: RunContext, downloader_config: Path, repo_dir
 
 
 def run_downloader(ctx: RunContext, downloader_config: Path) -> None:
-    repo_dir = Path(ctx.config["downloader"]["repo_dir"])
-    if not (repo_dir / "run.py").exists():
-        raise FileNotFoundError(f"downloader run.py not found: {repo_dir}")
+    repo_value = ctx.config["downloader"].get("repo_dir", "")
+    repo_dir = Path(repo_value) if repo_value else None
+    if repo_dir is None or not (repo_dir / "run.py").exists():
+        raise RuntimeError("外部下载器已移除或被禁用，请使用 downloader_mode=inline")
 
     cmd = [sys.executable, "run.py", "-c", str(downloader_config)]
     if ctx.config["downloader"].get("show_warnings", True):
@@ -1046,7 +1060,8 @@ def run_downloader_inline(
     downloader_cfg = ctx.config["downloader"]
     download_dir = Path(downloader_cfg["download_dir"])
     ensure_dir(download_dir)
-    repo_dir = Path(downloader_cfg["repo_dir"])
+    repo_value = downloader_cfg.get("repo_dir", "")
+    repo_dir = Path(repo_value) if repo_value else None
 
     # --- resolve URLs (manual list + likes target, merged) ------------------
     # 命令行 --url 优先级最高（临时测试用）；否则把"手动链接"与"喜欢列表"合并处理，
@@ -1571,6 +1586,7 @@ def _get_sensevoice_model(options: dict[str, Any]):
     key = (model_name, device)
 
     if key not in MODEL_CACHE:
+        logging.info("正在加载本地 SenseVoice 模型（首次使用需下载约 900MB，请保持窗口打开）...")
         try:
             MODEL_CACHE[key] = AutoModel(
                 model=model_name,
@@ -1649,6 +1665,20 @@ def _ensure_cuda_dll_dirs() -> None:
     CUDA_DLL_DIRS_ADDED = True
 
 
+def _ffmpeg_input_path(media_path: Path, tmpdir: Path) -> Path:
+    """ffmpeg on Windows may fail on non-ASCII paths; stage a safe copy."""
+    try:
+        if str(media_path).isascii():
+            return media_path
+        safe = tmpdir / ("input" + media_path.suffix.lower())
+        if not safe.exists():
+            shutil.copy2(media_path, safe)
+        return safe
+    except Exception as exc:
+        logging.warning("媒体路径含非 ASCII 字符，暂存失败: %s", exc)
+        return media_path
+
+
 def _prepare_audio_for_transcription(media_path: Path, options: dict[str, Any]) -> tuple[Path, Path | None]:
     if not options.get("preprocess_audio", True):
         return media_path, None
@@ -1662,11 +1692,12 @@ def _prepare_audio_for_transcription(media_path: Path, options: dict[str, Any]) 
     # 用安全短名避免 — ASCII 字母数字 + 下划线，不超过 60 字符
     safe_stem = re.sub(r"[^A-Za-z0-9_]", "_", media_path.stem)[:60].strip("_") or "audio"
     audio_path = tmpdir / f"{safe_stem}.wav"
+    input_path = _ffmpeg_input_path(media_path, tmpdir)
     cmd = [
         str(ffmpeg),
         "-y",
         "-i",
-        str(media_path),
+        str(input_path),
         "-vn",
         "-ac",
         "1",
@@ -1676,11 +1707,19 @@ def _prepare_audio_for_transcription(media_path: Path, options: dict[str, Any]) 
         "loudnorm=I=-16:TP=-1.5:LRA=11",
         str(audio_path),
     ]
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
-    if proc.returncode != 0 or not audio_path.exists():
-        logging.warning("ffmpeg 预处理失败，改为直接转写原始媒体文件: %s", proc.stderr[-500:])
+    # 部分 Windows 环境会拒绝 ffmpeg 直接创建输出文件（Permission denied）。
+    # 让 ffmpeg 输出到 stdout，由 Python 落盘，绕开子进程写权限问题。
+    cmd[-1] = "-"
+    cmd[-1:-1] = ["-f", "wav"]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0 or not proc.stdout:
+        logging.warning(
+            "ffmpeg 预处理失败，改为直接转写原始媒体文件: %s",
+            proc.stderr[-500:].decode("utf-8", "replace"),
+        )
         shutil.rmtree(tmpdir, ignore_errors=True)
         return media_path, None
+    audio_path.write_bytes(proc.stdout)
     return audio_path, tmpdir
 
 
@@ -1697,12 +1736,13 @@ def _prepare_audio_chunks_for_transcription(
         return [(media_path, 0.0)], None
 
     tmpdir = Path(tempfile.mkdtemp(prefix="douyin-kb-chunks-"))
+    input_path = _ffmpeg_input_path(media_path, tmpdir)
     pattern = tmpdir / "chunk_%04d.wav"
     cmd = [
         str(ffmpeg),
         "-y",
         "-i",
-        str(media_path),
+        str(input_path),
         "-vn",
         "-ac",
         "1",
@@ -2447,7 +2487,8 @@ def auto_preflight(ctx: RunContext, downloader_config: Path, non_interactive: bo
     而是记录标记 + 通知用户后跳过本次，避免任务卡死。
     """
     downloader_cfg = ctx.config["downloader"]
-    repo_dir = Path(downloader_cfg["repo_dir"])
+    repo_value = downloader_cfg.get("repo_dir", "")
+    repo_dir = Path(repo_value) if repo_value else None
     cookie_file = downloader_cfg.get("cookie_file", "")
     cookie_path = _expand_path(cookie_file) if cookie_file else None
     cookies = load_existing_cookies(downloader_config, repo_dir, cookie_path)

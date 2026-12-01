@@ -1,4 +1,4 @@
-# 抖音知识库入库工具
+# 抖音采集（douyin-kb-ingest）
 
 将抖音视频自动下载、转录、归档到知识库的本地工具。支持 GUI 桌面快捷方式启动和命令行运行。
 
@@ -27,7 +27,11 @@
     ├── gui/
     │   ├── app.py              #   GUI 入口
     │   ├── main_window.py      #   主窗口
-    │   ├── config_dialog.py    #   配置对话框
+    │   ├── primer_ui.py        #   Primer 风格界面外壳
+    │   ├── theme.py            #   Primer 主题令牌与 QSS
+    │   ├── settings_page.py    #   Primer 设置页（分类 + 表单）
+    │   ├── assets/             #   应用图标（SVG / PNG / ICO）
+    │   ├── config_dialog.py    #   旧版配置对话框（兼容保留）
     │   ├── pipeline_worker.py  #   后台任务线程
     │   └── obsidian_panel.py   #   Obsidian 面板
     ├── input/
@@ -59,7 +63,9 @@
 
 ### 方式一：桌面快捷方式（推荐）
 
-双击桌面上的「抖音知识库入库」快捷方式，GUI 界面中操作。
+双击桌面上的「抖音采集-界面」快捷方式，GUI 界面中操作。
+
+界面分为五个页签：工作台（粘贴链接、开始入库、最近任务与笔记预览）、转录与模型（切换识别后端）、Obsidian 归档、定时与日志、设置（分类配置，显式保存）。右上角可切换深浅主题。
 
 ### 方式二：命令行
 
@@ -172,6 +178,36 @@ state\jobs.sqlite             任务状态、去重、失败原因
 - **Headless 占位视频**：抖音检测到 headless 浏览器时返回占位视频（`uuu_265.mp4`）。已通过拦截 `aweme/v1/web/aweme/detail` API 获取真实 CDN 直链解决。
 - **GBK 编码崩溃**：Windows 终端默认 GBK 编码导致转录阶段 `tuple index out of range`。`run_douyin_kb.ps1` 已设置 `PYTHONIOENCODING=utf-8`。
 - **`.pyc` 缓存**：修改源码后需清理 `scripts/__pycache__/` 下的 `.pyc` 文件，否则 Python 3.11 可能加载旧代码。
+
+## 启动时的链接与剪贴板
+
+- 启动不再自动把 `input/manual_urls.txt` 回填到输入框，输入框默认是空的。
+- 剪贴板里已有的旧链接不会在启动时弹出 Banner；只有应用启动后新复制抖音链接才提示。
+- 关闭一次剪贴板提示后，同一链接不会反复弹出；换新链接仍会提示。
+- `manual_urls.txt` 仍会在开始任务时写入，供定时/脚本流程使用，不用于恢复输入框。
+
+## 登录态
+
+- 启动时检查 `%APPDATA%\douyin_kb_ingest\cookies.local.json`，显示“Cookie · 已保存（客户端到期日）/ 缺失”。客户端到期日不等于服务端失效，实际以任务请求为准。
+- 过期或缺失时，到“定时与日志”页点 **登录/刷新**，用抖音 App 扫码一次；Cookie 会写回上述文件。
+- GUI 任务默认使用保存的 Cookie（`use_edge_reuse=False`），不再依赖 Edge 关闭或复制 profile。
+- 如果要从 Edge 同步，建议先关闭 Edge 让 Cookies 解锁，或在 Edge 启动参数中开启 CDP；日常使用应用内扫码更稳。
+
+## 桌面快捷方式
+
+仓库自带安装脚本，图标固定指向 `gui/assets/app_icon.ico`，工作目录指向仓库根目录：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install_shortcut.ps1
+```
+
+默认在桌面创建 `抖音采集.lnk`，目标为 `pythonw.exe -m gui.app`。需要指定 Python 或快捷方式路径时：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install_shortcut.ps1 `
+  -Pythonw "C:\Path\To\pythonw.exe" `
+  -ShortcutPath "C:\Users\你\Desktop\抖音采集-界面.lnk"
+```
 
 ## 注意
 
