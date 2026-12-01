@@ -196,7 +196,14 @@ def reset_failed_jobs(ctx: RunContext) -> tuple[int, list[str]]:
     retry_urls: list[str] = []
     with sqlite3.connect(ctx.state_db) as conn:
         rows = conn.execute(
-            "SELECT id, aweme_id, media_path, error_message FROM jobs WHERE status IN ('failed', 'failed_retryable')"
+            """
+            SELECT id, aweme_id, media_path, error_message FROM jobs
+            WHERE status IN ('failed', 'failed_retryable')
+              AND (aweme_id IS NULL OR aweme_id = '' OR aweme_id NOT IN (
+                  SELECT aweme_id FROM jobs WHERE status = 'kb_exported' AND aweme_id != ''
+              ))
+              AND NOT (status = 'failed_retryable' AND error_message LIKE 'stale %')
+            """
         ).fetchall()
         if not rows:
             logging.info("没有转写/入库失败记录需要重置")
@@ -221,44 +228,93 @@ def reset_failed_jobs(ctx: RunContext) -> tuple[int, list[str]]:
     return len(rows), retry_urls
 
 
-def mark_stale_processing_jobs(ctx: RunContext, max_age_seconds: int = 1800) -> int:
-    """Mark interrupted in-flight jobs retryable before a new run starts.
+def prune_false_failures(ctx: RunContext) -> int:
+    """Remove failure rows that are duplicate successes or impossible to retry."""
+    with sqlite3.connect(ctx.state_db) as conn:
+        cur = conn.execute(
+            """
+            DELETE FROM jobs
+            WHERE status IN ('failed', 'failed_retryable', 'failed_download')
+              AND aweme_id != ''
+              AND aweme_id IN (
+                  SELECT aweme_id FROM jobs
+                  WHERE status = 'kb_exported' AND aweme_id != ''
+              )
+            """
+        )
+        removed = cur.rowcount
+        # 旧版本把中断中的 transcribe_pending 误标成了 failed_retryable；
+        # 这些不是真失败，媒体还在时退回待处理，让下一轮重新扫描。
+        recovered = 0
+        stale_rows = conn.execute(
+            """
+            SELECT id, aweme_id, media_path FROM jobs
+            WHERE status = 'failed_retryable' AND error_message LIKE 'stale %'
+            """
+        ).fetchall()
+        now = datetime.now().isoformat(timespec="seconds")
+        for row in stale_rows:
+            media_ok = bool(row[2] and Path(row[2]).exists())
+            already_exported = bool(
+                row[1]
+                and conn.execute(
+                    "SELECT 1 FROM jobs WHERE aweme_id = ? AND status = 'kb_exported' LIMIT 1",
+                    (row[1],),
+                ).fetchone()
+            )
+            if media_ok and not already_exported:
+                conn.execute(
+                    "UPDATE jobs SET status = 'transcribe_pending', error_message = ?, updated_at = ? WHERE id = ?",
+                    ("上次运行中断，等待重新处理", now, row[0]),
+                )
+                recovered += 1
+    if removed or recovered:
+        logging.info("已清理 %d 条重复/误报失败记录，恢复 %d 条中断任务", removed, recovered)
+        emit(ctx, "false_failures_pruned", count=removed, recovered=recovered)
+    return removed
 
-    @ASSUMPTION: One media item should emit progress or finish within 30 minutes;
-    older in-flight rows are treated as interrupted by a killed process or crash.
-    """
+
+def mark_stale_processing_jobs(ctx: RunContext, max_age_seconds: int = 1800) -> int:
+    """Recover interrupted in-flight jobs without turning them into failures."""
     now = datetime.now()
     cutoff = datetime.fromtimestamp(time.time() - max_age_seconds).isoformat(timespec="seconds")
     stale_statuses = ("processing", "transcribe_pending", "llm_pending")
+    recovered = 0
+    failed = 0
     with sqlite3.connect(ctx.state_db) as conn:
         rows = conn.execute(
             """
-            SELECT id, aweme_id, status, updated_at
+            SELECT id, aweme_id, status, updated_at, media_path
             FROM jobs
             WHERE status IN (?, ?, ?) AND updated_at < ?
             """,
             (*stale_statuses, cutoff),
         ).fetchall()
         for row in rows:
-            conn.execute(
-                """
-                UPDATE jobs
-                SET status = 'failed_retryable',
-                    error_message = ?,
-                    updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    f"stale {row[2]} from previous interrupted run at {row[3]}",
-                    now.isoformat(timespec="seconds"),
-                    row[0],
-                ),
+            media_exists = bool(row[4] and Path(row[4]).exists())
+            already_exported = bool(
+                row[1]
+                and conn.execute(
+                    "SELECT 1 FROM jobs WHERE aweme_id = ? AND status = 'kb_exported' LIMIT 1",
+                    (row[1],),
+                ).fetchone()
             )
-    if rows:
-        logging.warning("已将 %d 条中断中的任务标记为 failed_retryable", len(rows))
-        emit(ctx, "stale_processing_reset", count=len(rows), aweme_ids=[r[1] for r in rows])
-    return len(rows)
-
+            if media_exists and not already_exported:
+                conn.execute(
+                    "UPDATE jobs SET status = 'transcribe_pending', error_message = ?, updated_at = ? WHERE id = ?",
+                    (f"上次运行中断（{row[2]}），等待重新处理", now.isoformat(timespec="seconds"), row[0]),
+                )
+                recovered += 1
+            else:
+                conn.execute(
+                    "UPDATE jobs SET status = 'failed_retryable', error_message = ?, updated_at = ? WHERE id = ?",
+                    (f"stale {row[2]} from previous interrupted run at {row[3]}", now.isoformat(timespec="seconds"), row[0]),
+                )
+                failed += 1
+    if recovered or failed:
+        logging.warning("中断任务恢复 %d 条，保留为失败 %d 条", recovered, failed)
+        emit(ctx, "stale_processing_reset", count=recovered + failed, recovered=recovered, failed=failed, aweme_ids=[r[1] for r in rows])
+    return recovered + failed
 
 def db_get_status(ctx: RunContext, media_path: Path) -> str | None:
     with sqlite3.connect(ctx.state_db) as conn:
@@ -2622,6 +2678,9 @@ def main() -> int:
 
         if args.login:
             refresh_cookie(ctx, downloader_config)
+
+        # 清理已成功视频的重复失败记录，再处理真实失败/中断任务
+        prune_false_failures(ctx)
 
         # 重试失败记录：重置 DB 状态后正常跑
         if args.retry_failed:
