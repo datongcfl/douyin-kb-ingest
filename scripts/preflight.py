@@ -57,7 +57,7 @@ def _check_ffmpeg(cfg: dict[str, Any]) -> dict[str, Any]:
     if not ffmpeg:
         return _check("ffmpeg", "ffmpeg", "error", "未找到 ffmpeg", "设置 transcribe.ffmpeg_path 或安装 ffmpeg")
     try:
-        proc = subprocess.run([str(ffmpeg), "-version"], capture_output=True, text=True, timeout=5)
+        proc = subprocess.run([str(ffmpeg), "-version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
         version = (proc.stdout or proc.stderr or "").splitlines()[0][:100]
         status = "ok" if proc.returncode == 0 else "warn"
         return _check("ffmpeg", "ffmpeg", status, version or str(ffmpeg), "检查 ffmpeg 可执行权限")

@@ -143,7 +143,7 @@ class PrimerShellMixin:
     # 外壳
     # ------------------------------------------------------------------
     def _build_primer_shell(self) -> None:
-        self.setMinimumSize(1120, 700)
+        self.setMinimumSize(900, 520)
         self.resize(1280, 860)
 
         root = QWidget()
@@ -156,8 +156,6 @@ class PrimerShellMixin:
         self._pages = QStackedWidget()
         self._pages.setObjectName("Pages")
         self._pages.addWidget(self._build_workspace_page())
-        self._pages.addWidget(self._build_asr_page())
-        self._pages.addWidget(self._build_obsidian_page())
         self._pages.addWidget(self._build_logs_page())
         self._pages.addWidget(self._build_settings_page())
         outer.addWidget(self._pages, 1)
@@ -203,6 +201,11 @@ class PrimerShellMixin:
         self._engine_badge.setToolTip("当前语音转录引擎")
         top.addWidget(self._engine_badge)
 
+        self._cookie_status_label = QLabel("Cookie · 检测中")
+        self._cookie_status_label.setObjectName("StatusChip")
+        self._cookie_status_label.setToolTip("抖音网页版登录 Cookie 状态")
+        top.addWidget(self._cookie_status_label)
+
         self._sched_badge = QLabel("定时任务：已关闭")
         self._sched_badge.setObjectName("StatusChip")
         self._sched_badge.setToolTip("Windows 定时任务状态")
@@ -225,7 +228,7 @@ class PrimerShellMixin:
         self._nav_group = QButtonGroup(self)
         self._nav_group.setExclusive(True)
         self._nav_buttons: list[QPushButton] = []
-        for idx, text in enumerate(("工作台", "转录与模型", "Obsidian 归档", "定时与日志", "设置")):
+        for idx, text in enumerate(("工作台", "运行与日志", "设置")):
             btn = QPushButton(text)
             btn.setObjectName("Nav")
             btn.setCheckable(True)
@@ -245,8 +248,8 @@ class PrimerShellMixin:
             return
         current = self._pages.currentIndex()
         if (
-            current == 4
-            and index != 4
+            current == 2
+            and index != 2
             and hasattr(self, "_settings_page")
             and self._settings_page.is_dirty()
         ):
@@ -258,7 +261,7 @@ class PrimerShellMixin:
                 QMessageBox.No,
             )
             if reply != QMessageBox.Yes:
-                btn = self._nav_group.button(4)
+                btn = self._nav_group.button(2)
                 if btn is not None:
                     btn.setChecked(True)
                 return
@@ -325,7 +328,7 @@ class PrimerShellMixin:
             "粘贴链接 / 口令，或拖入 .txt 文件（Ctrl + Enter 提交）\n"
             "支持视频、主页、合集链接"
         )
-        self._url_edit.setMinimumHeight(88)
+        self._url_edit.setMinimumHeight(68)
         self._url_edit.setMaximumHeight(112)
         self._url_label.setBuddy(self._url_edit)
         self._url_edit.submit_requested.connect(self._on_start)
@@ -345,7 +348,8 @@ class PrimerShellMixin:
         self._mode_combo = QComboBox()
         for label, value in MODE_OPTIONS:
             self._mode_combo.addItem(label, value)
-        self._mode_combo.setFixedWidth(104)
+        self._mode_combo.setMinimumWidth(104)
+        self._mode_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self._mode_combo.setAccessibleName("下载模式")
         self._mode_combo.setToolTip("选择下载范围：喜欢列表 / 作品 / 收藏 / 单条链接")
         mode_label.setBuddy(self._mode_combo)
@@ -482,6 +486,11 @@ class PrimerShellMixin:
         self._history_count.setObjectName("Counter")
         hh.addWidget(self._history_count)
         hh.addStretch(1)
+        self._open_inbox_btn = QPushButton("打开目录")
+        self._open_inbox_btn.setObjectName("Link")
+        self._open_inbox_btn.setToolTip("打开 Obsidian 归档目录")
+        self._open_inbox_btn.clicked.connect(lambda: self._open_dir("obsidian"))
+        hh.addWidget(self._open_inbox_btn)
         self._clear_hist_btn = QPushButton("清空")
         self._clear_hist_btn.setObjectName("Link")
         self._clear_hist_btn.clicked.connect(self._clear_history)
@@ -522,6 +531,13 @@ class PrimerShellMixin:
         ph_title.setObjectName("SectionTitle")
         ph.addWidget(ph_title)
         ph.addStretch(1)
+        self._open_preview_btn = QPushButton("打开笔记")
+        self._open_preview_btn.setObjectName("Link")
+        self._open_preview_btn.setEnabled(False)
+        self._open_preview_btn.setToolTip("在系统默认应用 / Obsidian 中打开当前笔记")
+        self._open_preview_btn.clicked.connect(self._open_selected_preview_note)
+        ph.addWidget(self._open_preview_btn)
+
         self._copy_preview_btn = QPushButton("复制 MD")
         self._copy_preview_btn.setObjectName("Link")
         self._copy_preview_btn.clicked.connect(self._copy_preview)
@@ -549,96 +565,6 @@ class PrimerShellMixin:
         split.setStretchFactor(1, 2)
         split.setSizes([640, 420])
         lay.addWidget(split, 1)
-        return page
-
-    # ------------------------------------------------------------------
-    # 转录与模型
-    # ------------------------------------------------------------------
-    def _build_asr_page(self) -> QWidget:
-        page = QWidget()
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(24, 20, 24, 24)
-        lay.setSpacing(16)
-
-        title = QLabel("转录与模型")
-        title.setObjectName("PageTitle")
-        lay.addWidget(title)
-        sub = QLabel("选择默认语音识别后端，切换后下一次任务生效")
-        sub.setObjectName("Muted")
-        lay.addWidget(sub)
-
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(12)
-        self._engine_group = QButtonGroup(self)
-        self._engine_group.setExclusive(True)
-        self._engine_buttons: dict[str, QPushButton] = {}
-
-        for idx, (provider, name, desc, kind) in enumerate(ENGINE_META):
-            btn = self._make_engine_card(provider, name, desc, kind)
-            self._engine_group.addButton(btn)
-            self._engine_buttons[provider] = btn
-            btn.clicked.connect(lambda checked, p=provider: self._on_engine_clicked(p, checked))
-            grid.addWidget(btn, idx // 2, idx % 2)
-        lay.addLayout(grid)
-
-        self._engine_status = QLabel("当前使用：SenseVoice")
-        self._engine_status.setObjectName("Muted")
-        lay.addWidget(self._engine_status)
-
-        note = QLabel(
-            "说明：云端引擎需要在“设置”页填写对应密钥；未配置时任务会按配置自动降级。"
-        )
-        note.setObjectName("Muted")
-        note.setWordWrap(True)
-        lay.addWidget(note)
-        lay.addStretch(1)
-        return page
-
-    # ------------------------------------------------------------------
-    # Obsidian
-    # ------------------------------------------------------------------
-    def _build_obsidian_page(self) -> QWidget:
-        page = QWidget()
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(24, 20, 24, 24)
-        lay.setSpacing(16)
-
-        header = QHBoxLayout()
-        header.setSpacing(10)
-        title = QLabel("Obsidian 归档")
-        title.setObjectName("PageTitle")
-        header.addWidget(title)
-        self._obsidian_path_label = QLabel("")
-        self._obsidian_path_label.setObjectName("Muted")
-        self._obsidian_path_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        header.addWidget(self._obsidian_path_label, 1)
-
-        open_btn = QPushButton("打开目录")
-        open_btn.clicked.connect(lambda: self._open_dir("kb"))
-        header.addWidget(open_btn)
-
-        refresh_btn = QPushButton("刷新")
-        refresh_btn.clicked.connect(lambda: self._obsidian_panel.refresh())
-        header.addWidget(refresh_btn)
-        lay.addLayout(header)
-
-        sub = QLabel("已导出的 Markdown 笔记；双击可在系统中打开")
-        sub.setObjectName("Muted")
-        lay.addWidget(sub)
-
-        card = QFrame()
-        card.setObjectName("Card")
-        card_box = QVBoxLayout(card)
-        card_box.setContentsMargins(12, 12, 12, 12)
-        self._obsidian_panel = ObsidianPanel(self)
-        self._obsidian_panel.open_requested.connect(self._on_note_open)
-        panel_toolbar = self._obsidian_panel.findChild(QToolBar)
-        if panel_toolbar is not None:
-            panel_toolbar.setObjectName("ObsidianToolbar")
-            panel_toolbar.hide()
-        card_box.addWidget(self._obsidian_panel)
-        lay.addWidget(card, 1)
         return page
 
     # ------------------------------------------------------------------
@@ -693,10 +619,6 @@ class PrimerShellMixin:
             btn = self._make_small_button(text, text)
             btn.clicked.connect(slot)
             tc.addWidget(btn)
-
-        self._cookie_status_label = QLabel("Cookie：检查中…")
-        self._cookie_status_label.setObjectName("CookieStatus")
-        tc.addWidget(self._cookie_status_label)
 
         check_cookie = self._make_small_button("检查 Cookie", "重新检查登录态")
         check_cookie.clicked.connect(self._check_cookie_status)
@@ -1060,6 +982,10 @@ class PrimerShellMixin:
                 body = self._strip_front_matter(text)
             except Exception:
                 pass
+        self._selected_note_path = Path(path) if path else None
+        if hasattr(self, "_open_preview_btn"):
+            can_open = bool(self._selected_note_path and self._selected_note_path.exists())
+            self._open_preview_btn.setEnabled(can_open)
         self._preview_title.setText(title or "笔记预览")
         self._preview_body.setPlainText(body[:8000] if body else "（这条任务没有可预览的正文）")
         self._preview_body.moveCursor(QTextCursor.Start)
@@ -1072,9 +998,18 @@ class PrimerShellMixin:
                 return text[end + 4 :].lstrip("\n")
         return text
 
+    def _open_selected_preview_note(self) -> None:
+        p = getattr(self, "_selected_note_path", None)
+        if p and p.exists() and hasattr(self, "_on_note_open"):
+            self._on_note_open(p)
+
     def _copy_preview(self) -> None:
         if hasattr(self, "_preview_body"):
             QApplication.clipboard().setText(self._preview_body.toPlainText())
+            if hasattr(self, "_copy_preview_btn"):
+                self._copy_preview_btn.setText("已复制")
+                QTimer.singleShot(1400, lambda: self._copy_preview_btn.setText("复制 MD"))
+            self._announce("已复制笔记 Markdown")
 
     def _clear_history(self) -> None:
         if hasattr(self, "_history"):
@@ -1147,61 +1082,6 @@ class PrimerShellMixin:
         cfg = self._config_json()
         provider = (cfg.get("transcribe") or {}).get("provider", "local_sensevoice")
         return self._canonical_engine(str(provider))
-
-    def _load_engine_state(self) -> None:
-        if not hasattr(self, "_engine_buttons"):
-            return
-        provider = self._current_engine()
-        btn = self._engine_buttons.get(provider)
-        if btn is not None:
-            btn.setChecked(True)
-        short = ENGINE_SHORT.get(provider, provider)
-        if hasattr(self, "_engine_status"):
-            self._engine_status.setText(f"当前使用：{short}　·　下一次任务生效")
-        if hasattr(self, "_engine_badge"):
-            self._engine_badge.setText(short)
-        self._engine_badge.setToolTip(f"当前语音转录引擎：{short}")
-
-    def _on_engine_clicked(self, provider: str, checked: bool) -> None:
-        if not checked:
-            return
-        path = getattr(self, "_config_path", None)
-        if path is None:
-            return
-        settings_page = getattr(self, "_settings_page", None)
-        if settings_page is not None and settings_page.is_dirty():
-            reply = QMessageBox.question(
-                self,
-                "设置页有未保存修改",
-                "设置页里有未保存的修改。切换引擎会重新加载设置页并丢弃这些修改，是否继续？",
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            )
-            if reply != QMessageBox.Yes:
-                self._load_engine_state()
-                return
-        cfg = self._config_json()
-        transcribe = cfg.setdefault("transcribe", {})
-        transcribe["provider"] = provider
-        if provider != "local_sensevoice":
-            fallback = "tencent_asr" if provider != "tencent_asr" else "xfyun_asr"
-            transcribe["fallback_provider"] = fallback
-        try:
-            self._write_config_json(Path(path), cfg)
-        except Exception as exc:
-            if hasattr(self, "_engine_status"):
-                self._engine_status.setText(f"写入配置失败：{exc}")
-            self._load_engine_state()
-            return
-        short = ENGINE_SHORT.get(provider, provider)
-        if settings_page is not None:
-            settings_page.reload()
-        if hasattr(self, "_engine_status"):
-            self._engine_status.setText(f"已切换为 {short}　·　下一次任务生效")
-        if hasattr(self, "_engine_badge"):
-            self._engine_badge.setText(short)
-        if hasattr(self, "_detail_label"):
-            self._detail_label.setText(f"转录引擎已切换为 {short}")
 
     @staticmethod
     def _write_config_json(path: Path, data: dict) -> None:

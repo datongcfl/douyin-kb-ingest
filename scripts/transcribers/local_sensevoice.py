@@ -154,7 +154,7 @@ class LocalSenseVoiceTranscriber(Transcriber):
                 "-reset_timestamps", "1",
                 str(pattern),
             ]
-            subprocess.run(cmd, capture_output=True, text=True)
+            subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
 
             chunks = sorted(tmpdir.glob("chunk_*.wav"))
             return [(chunk, index * float(chunk_seconds)) for index, chunk in enumerate(chunks)]

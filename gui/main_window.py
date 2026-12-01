@@ -51,7 +51,7 @@ import urllib.parse
 from . import __version__
 from .obsidian_panel import ObsidianPanel
 from .pipeline_worker import DEFAULT_CONFIG, PIPELINE_ROOT, PipelineWorker
-from .primer_ui import PrimerShellMixin
+from .primer_ui import ENGINE_SHORT, PrimerShellMixin
 
 
 def _today_str() -> str:
@@ -67,7 +67,7 @@ class MainWindow(PrimerShellMixin, QMainWindow):
         if icon_path.exists():
             self.setWindowIcon(QIcon(str(icon_path)))
         self.resize(1280, 860)
-        self.setMinimumSize(1120, 700)
+        self.setMinimumSize(900, 520)
 
         self._config_path: Optional[Path] = initial_config or DEFAULT_CONFIG
         self._worker: Optional[PipelineWorker] = None
@@ -117,21 +117,41 @@ class MainWindow(PrimerShellMixin, QMainWindow):
 
         inbox = (cfg.get("knowledge_base") or {}).get("inbox_dir", "")
         if inbox:
-            self._obsidian_panel.set_vault(Path(inbox), "")
+            if hasattr(self, "_obsidian_panel"):
+                self._obsidian_panel.set_vault(Path(inbox), "")
+        if hasattr(self, "_engine_badge"):
+            self._refresh_engine_badge()
         self._set_obsidian_path_label()
-        self._load_engine_state()
         self._load_recent_notes()
 
         # 检查 Cookie 状态
         self._check_cookie_status()
 
+    def _refresh_engine_badge(self) -> None:
+        """把配置里的 provider 规范值映射为界面短名。"""
+        if not hasattr(self, "_engine_badge"):
+            return
+        try:
+            provider = str(
+                (self._config_json().get("transcribe") or {}).get(
+                    "provider", "local_sensevoice"
+                )
+            )
+        except Exception:
+            provider = "local_sensevoice"
+        if hasattr(self, "_canonical_engine"):
+            provider = self._canonical_engine(provider)
+        label = ENGINE_SHORT.get(provider, provider)
+        self._engine_badge.setText(label)
+        self._engine_badge.setToolTip(f"当前语音转录引擎：{label}")
+
     def _edit_config(self) -> None:
         if hasattr(self, "_settings_page"):
             self._settings_page.set_path(self._config_path or DEFAULT_CONFIG)
-            btn = self._nav_group.button(4)
+            btn = self._nav_group.button(2)
             if btn is not None:
                 btn.setChecked(True)
-            self._switch_page(4)
+            self._switch_page(2)
 
     def _check_cookie_status(self) -> None:
         """检查 Cookie 文件是否存在，并解析 sid_guard 过期时间。"""
@@ -161,15 +181,23 @@ class MainWindow(PrimerShellMixin, QMainWindow):
             text = "Cookie · 已保存"
             if expires is not None:
                 text += f"（{time.strftime('%Y-%m-%d', time.localtime(expires))}）"
-            self._cookie_status_label.setText(text)
-            self._cookie_status_label.setProperty("status", "ok")
-            self._cookie_status_label.setToolTip("已保存登录 Cookie；实际可用性以任务请求为准")
-            self._repolish(self._cookie_status_label)
+            tip = "已保存登录 Cookie；实际可用性以任务请求为准"
+            status = "ok"
+            for attr in ("_cookie_status_label", "_log_cookie_status_label"):
+                label = getattr(self, attr, None)
+                if label is not None:
+                    label.setText(text)
+                    label.setProperty("status", status)
+                    label.setToolTip(tip)
+                    self._repolish(label)
             return
-        self._cookie_status_label.setText("Cookie · 缺失")
-        self._cookie_status_label.setProperty("status", "error")
-        self._cookie_status_label.setToolTip("未找到登录 Cookie，请点“登录/刷新”")
-        self._repolish(self._cookie_status_label)
+        for attr in ("_cookie_status_label", "_log_cookie_status_label"):
+            label = getattr(self, attr, None)
+            if label is not None:
+                label.setText("Cookie · 缺失")
+                label.setProperty("status", "error")
+                label.setToolTip("未找到登录 Cookie，请点“登录/刷新”")
+                self._repolish(label)
 
     # ------------------------------------------------------------------
     # URL 持久化与输入操作
@@ -541,7 +569,8 @@ class MainWindow(PrimerShellMixin, QMainWindow):
                 f"[入库] {p.get('message') or ('视频 ' + p.get('aweme_id', '未知') + ' 已成功写入知识库')}\n"
             )
             # 运行中实时刷新 Obsidian 面板
-            self._obsidian_panel.refresh()
+            if hasattr(self, "_obsidian_panel"):
+                self._obsidian_panel.refresh()
             self._add_exported_history(p)
         elif etype == "media_cleanup_done":
             self._append_log(f"[清理] {p.get('message', '已清理本地下载文件')}\n")

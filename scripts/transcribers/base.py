@@ -116,7 +116,7 @@ class Transcriber(ABC):
             result = subprocess.run(
                 [ffprobe, "-v", "quiet", "-show_entries", "format=duration",
                  "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path)],
-                capture_output=True, text=True,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
             )
             return float(result.stdout.strip()) if result.stdout.strip() else 0.0
         except Exception:
