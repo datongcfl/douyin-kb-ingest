@@ -160,7 +160,7 @@ QFrame#Card {
     border-radius: $radius;
 }
 QFrame#CardHeader {
-    background: $muted;
+    background: $bg;
     border: none;
     border-bottom: 1px solid $border;
     border-top-left-radius: $radius;
@@ -386,6 +386,14 @@ QLabel#Stage {
     font-size: 12px;
     font-weight: 500;
 }
+QFrame#StageSep {
+    background: $border_control;
+    border: none;
+    min-width: 1px;
+    max-width: 1px;
+    min-height: 12px;
+    max-height: 12px;
+}
 QLabel#Stage[state="active"] {
     color: $accent;
     font-weight: 600;
@@ -413,14 +421,14 @@ QListWidget#HistoryList {
     outline: none;
 }
 QListWidget#HistoryList::item {
-    padding: 10px 12px;
-    border-bottom: 1px solid $border_muted;
+    padding: 0;
+    border: none;
 }
 QListWidget#HistoryList::item:hover {
-    background: $neutral;
+    background: transparent;
 }
 QListWidget#HistoryList::item:selected {
-    background: $accent_muted;
+    background: transparent;
     color: $fg;
 }
 QTableView {

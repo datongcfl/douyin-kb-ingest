@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
 
 from . import __version__
 from . import theme as primer_theme
+from .history_delegate import HistoryDelegate
 from .obsidian_panel import ObsidianPanel
 from .pipeline_worker import PIPELINE_ROOT
 from .settings_page import SettingsPage
@@ -430,7 +431,10 @@ class PrimerShellMixin:
         self._stage_bases = list(stages)
         for idx, text in enumerate(stages):
             if idx:
-                status_row.addSpacing(4)
+                sep = QFrame()
+                sep.setObjectName("StageSep")
+                sep.setFixedSize(1, 12)
+                status_row.addWidget(sep)
             stage = QLabel(f"○ {text}")
             stage.setObjectName("Stage")
             stage.setProperty("state", "idle")
@@ -491,6 +495,11 @@ class PrimerShellMixin:
 
         self._history = QListWidget()
         self._history.setObjectName("HistoryList")
+        self._history.setItemDelegate(
+            HistoryDelegate(self._history, dark_provider=lambda: getattr(self, "_dark", False))
+        )
+        self._history.setUniformItemSizes(True)
+        self._history.setSpacing(0)
         self._history.setAccessibleName("最近入库任务")
         self._history.setWordWrap(True)
         self._history.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -864,6 +873,8 @@ class PrimerShellMixin:
             self._repolish(widget)
         for widget in self.findChildren(QPushButton):
             self._repolish(widget)
+        if hasattr(self, "_history"):
+            self._history.viewport().update()
         self._refresh_history_colors()
 
     @staticmethod
