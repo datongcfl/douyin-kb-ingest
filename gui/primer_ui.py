@@ -674,7 +674,8 @@ class PrimerShellMixin:
         sched_text.addWidget(self._sched_state_label)
         sc.addLayout(sched_text, 1)
 
-        sched_btn = QPushButton("打开任务计划")
+        sched_btn = QPushButton("打开 Windows 任务计划")
+        sched_btn.setToolTip("打开 Windows 任务计划程序（根目录）；本工具任务名为“抖音知识库采集”")
         sched_btn.clicked.connect(self._open_task_scheduler)
         sc.addWidget(sched_btn)
         lay.addWidget(sched_card)
@@ -698,8 +699,8 @@ class PrimerShellMixin:
             btn.clicked.connect(slot)
             tc.addWidget(btn)
 
-        check_cookie = self._make_small_button("检查 Cookie", "重新检查登录态")
-        check_cookie.clicked.connect(self._check_cookie_status)
+        check_cookie = self._make_small_button("检查 Cookie", "在线验证登录态（约 10–20 秒）")
+        check_cookie.clicked.connect(self._start_cookie_check)
         tc.addWidget(check_cookie)
         tc.addStretch(1)
         lay.addWidget(tools_card)

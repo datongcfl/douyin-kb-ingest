@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 DEFAULT_CONFIG = PROJECT_ROOT / "config" / "kb_ingest.json"
 
 
@@ -46,6 +48,22 @@ def _model_path(cfg: dict[str, Any]) -> Path | None:
         return None
     cache = Path(os.environ.get("MODELSCOPE_CACHE", "")) if os.environ.get("MODELSCOPE_CACHE") else Path.home() / ".cache" / "modelscope"
     return cache / "models" / "iic--SenseVoiceSmall" / "snapshots" / "master" / "model.pt"
+
+
+def model_is_ready(config_path: str | Path = DEFAULT_CONFIG) -> bool:
+    """Return True only when the default SenseVoice model is complete."""
+    try:
+        cfg = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    path = _model_path(cfg)
+    if path is None:
+        return False
+    incomplete = path.with_suffix(path.suffix + ".incomplete")
+    try:
+        return path.exists() and path.stat().st_size > 900_000_000 and not incomplete.exists()
+    except OSError:
+        return False
 
 
 def _check_ffmpeg(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -83,6 +101,25 @@ def _check_cookie(cfg: dict[str, Any]) -> dict[str, Any]:
         pass
     detail = f"已保存（客户端到期 {expiry}）" if expiry else "已保存 sessionid"
     return _check("cookie", "登录 Cookie", "ok", detail, "过期时点“登录/刷新”")
+
+
+def _check_cookie_online(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Live check through /user/self; only called when explicitly requested."""
+    path = _cookie_path(cfg)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except Exception as exc:
+        return _check("cookie", "登录 Cookie", "error", f"无法读取：{exc}", "重新登录/刷新 Cookie")
+    if not isinstance(data, dict) or not data.get("sessionid"):
+        return _check("cookie", "登录 Cookie", "error", "没有 sessionid", "重新登录/刷新 Cookie")
+    try:
+        from scripts.douyin_dl_inline import DouyinDownloader
+        valid = bool(DouyinDownloader.check_cookies_valid(data))
+    except Exception as exc:
+        return _check("cookie", "登录 Cookie（在线）", "warn", f"在线验证异常：{exc}", "检查 Playwright/网络")
+    if valid:
+        return _check("cookie", "登录 Cookie（在线）", "ok", "在线验证通过", "")
+    return _check("cookie", "登录 Cookie（在线）", "error", "在线验证失败", "重新登录/刷新 Cookie")
 
 
 def _check_model(cfg: dict[str, Any], provider: str, local_enabled: bool) -> dict[str, Any]:
@@ -140,7 +177,7 @@ def _check_llm(cfg: dict[str, Any]) -> dict[str, Any]:
     return _check("llm", "LLM 加工", "warn", "未配置 API Key，可能跳过/兜底", "填写 LLM Key 或关闭 LLM")
 
 
-def run_preflight(config_path: str | Path = DEFAULT_CONFIG) -> dict[str, Any]:
+def run_preflight(config_path: str | Path = DEFAULT_CONFIG, online: bool = False) -> dict[str, Any]:
     path = Path(config_path)
     checks: list[dict[str, Any]] = []
     if not path.exists():
@@ -166,7 +203,7 @@ def run_preflight(config_path: str | Path = DEFAULT_CONFIG) -> dict[str, Any]:
     checks.append(_check("playwright", "Playwright", "ok" if importlib.util.find_spec("playwright") else "error",
                          "已安装" if importlib.util.find_spec("playwright") else "未安装", "python -m pip install playwright && python -m playwright install chromium"))
     checks.append(_check_ffmpeg(cfg))
-    checks.append(_check_cookie(cfg))
+    checks.append(_check_cookie_online(cfg) if online else _check_cookie(cfg))
     t = cfg.get("transcribe") or {}
     provider = str(t.get("provider", "")).lower()
     local_enabled = bool(t.get("allow_local_fallback", False)) or provider in {"local", "local_sensevoice", "sensevoice"}
@@ -203,8 +240,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=str(DEFAULT_CONFIG))
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--online", action="store_true", help="在线验证 Cookie（较慢）")
     a = ap.parse_args()
-    result = run_preflight(a.config)
+    result = run_preflight(a.config, online=a.online)
     if a.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:

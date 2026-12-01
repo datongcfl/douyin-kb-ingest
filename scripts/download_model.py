@@ -4,9 +4,18 @@ from __future__ import annotations
 
 import sys
 import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from scripts.preflight import DEFAULT_CONFIG, model_is_ready
 
 
 def main() -> int:
+    if model_is_ready(DEFAULT_CONFIG):
+        print("MODEL_ALREADY_READY", flush=True)
+        return 0
     from funasr import AutoModel
 
     print("MODEL_START", flush=True)

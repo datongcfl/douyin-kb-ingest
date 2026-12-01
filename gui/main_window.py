@@ -746,6 +746,12 @@ class MainWindow(PrimerShellMixin, QMainWindow):
         proc = getattr(self, "_model_proc", None)
         if proc is not None and proc.state() != QProcess.NotRunning:
             return
+        from scripts.preflight import model_is_ready
+
+        if model_is_ready(self._config_path or DEFAULT_CONFIG):
+            self._append_log("[模型] 本地模型已完整，跳过重复下载。\n")
+            QMessageBox.information(self, "模型", "本地 SenseVoice 模型已完整，无需重复下载。")
+            return
         script = PIPELINE_ROOT / "scripts" / "download_model.py"
         if not script.exists():
             QMessageBox.warning(self, "模型", f"找不到模型脚本：{script}")
@@ -764,6 +770,52 @@ class MainWindow(PrimerShellMixin, QMainWindow):
         self._model_proc = None
         self._append_log(f"[模型] 下载/加载结束（code={code}）\n")
         self._check_cookie_status()
+
+    def _start_cookie_check(self) -> None:
+        """在线验证登录 Cookie（headless Chromium 访问 /user/self）。"""
+        proc = getattr(self, "_cookie_check_proc", None)
+        if proc is not None and proc.state() != QProcess.NotRunning:
+            return
+        script = PIPELINE_ROOT / "scripts" / "check_cookie_online.py"
+        if not script.exists():
+            QMessageBox.warning(self, "Cookie", f"找不到检查脚本：{script}")
+            return
+        self._check_cookie_status()
+        self._cookie_check_output = ""
+        if hasattr(self, "_cookie_status_label"):
+            self._cookie_status_label.setText("Cookie · 验证中…")
+        self._append_log("\n[Cookie] 正在在线验证登录态…\n")
+        proc = QProcess(self)
+        proc.setProcessChannelMode(QProcess.MergedChannels)
+        proc.readyReadStandardOutput.connect(
+            lambda p=proc: setattr(
+                self,
+                "_cookie_check_output",
+                getattr(self, "_cookie_check_output", "") + bytes(p.readAllStandardOutput()).decode("utf-8", "replace"),
+            )
+        )
+        proc.finished.connect(self._on_cookie_check_finished)
+        proc.start(sys.executable, [str(script)])
+        self._cookie_check_proc = proc
+
+    def _on_cookie_check_finished(self, code: int, status) -> None:
+        self._cookie_check_proc = None
+        output = getattr(self, "_cookie_check_output", "")
+        if "COOKIE_ONLINE_VALID" in output:
+            text = "Cookie · 在线验证通过"
+            state = "ok"
+            self._append_log("[Cookie] 在线验证通过\n")
+        else:
+            text = "Cookie · 在线验证失败"
+            state = "error"
+            self._append_log("[Cookie] 在线验证失败；请重新登录/刷新\n")
+        if hasattr(self, "_cookie_status_label"):
+            self._cookie_status_label.setText(text)
+            self._cookie_status_label.setProperty("status", state)
+            self._cookie_status_label.setToolTip(
+                "已通过 /user/self 在线验证" if state == "ok" else "在线验证失败；请登录/刷新 Cookie"
+            )
+            self._repolish(self._cookie_status_label)
 
     def _start_login(self) -> None:
         """打开可见浏览器扫码登录，保存新的 cookies.local.json。"""
