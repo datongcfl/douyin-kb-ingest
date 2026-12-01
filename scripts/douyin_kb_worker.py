@@ -2146,6 +2146,7 @@ def process_downloaded_media(ctx: RunContext, skip_transcribe: bool) -> dict[str
         media_files.append(media_path)
     max_new = int(ctx.config["runtime"].get("max_items_per_run", 0))  # 0 = unlimited
     processed = 0
+    downloaded = 0
     failed = 0
     skipped = 0
     duplicates = 0
@@ -2235,13 +2236,13 @@ def process_downloaded_media(ctx: RunContext, skip_transcribe: bool) -> dict[str
             db_upsert(
                 ctx,
                 media_path,
-                "transcribe_pending",
+                "downloaded",
                 aweme_id=aweme_id,
                 source_url=source_url,
                 title=title,
-                error_message="skip_transcribe flag set",
+                error_message="",
             )
-            skipped += 1
+            downloaded += 1
             continue
 
         transcribe_options = ctx.config.get("transcribe", {})
@@ -2416,6 +2417,7 @@ def process_downloaded_media(ctx: RunContext, skip_transcribe: bool) -> dict[str
     stats = {
         "found": len(media_files),
         "exported": processed,
+        "downloaded": downloaded,
         "failed": failed,
         "skipped": skipped,
         "duplicates": duplicates,
@@ -2423,7 +2425,12 @@ def process_downloaded_media(ctx: RunContext, skip_transcribe: bool) -> dict[str
         "deferred_failed": deferred_failed,
     }
     logging.info("媒体导出汇总: %s", stats)
-    if processed:
+    if skip_transcribe:
+        summary_message = (
+            f"仅下载完成：已就绪 {downloaded} 条，未转写；"
+            f"失败 {failed} 条，重复跳过 {duplicates} 条，其他跳过 {skipped} 条"
+        )
+    elif processed:
         summary_message = (
             f"本次新增入库 {processed} 条，失败 {failed} 条，"
             f"重复跳过 {duplicates} 条，其他跳过 {skipped} 条，清理 {cleaned} 项"
@@ -2707,10 +2714,10 @@ def main() -> int:
         # 弹窗统计：把内嵌下载器的下载失败并入 failed，避免 GUI 用 stats 覆盖时吞掉下载失败数
         if dl_failed:
             stats = {**stats, "failed": stats["failed"] + dl_failed, "dl_failed": dl_failed}
-        if stats["failed"] > 0 and stats["exported"] == 0:
+        if stats["failed"] > 0 and stats["exported"] == 0 and stats.get("downloaded", 0) == 0:
             emit(ctx, "run_failed", error="所有媒体处理都失败了", stats=stats)
             return 2
-        if dl_failed > 0 and stats["exported"] == 0:
+        if dl_failed > 0 and stats["exported"] == 0 and stats.get("downloaded", 0) == 0:
             error_msg = f"内嵌下载器全部下载失败（{dl_downloaded + dl_failed} 个中失败 {dl_failed} 个）"
             logging.error(error_msg)
             emit(ctx, "run_failed", error=error_msg, stats={**stats, "dl_failed": dl_failed})

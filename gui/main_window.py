@@ -75,6 +75,7 @@ class MainWindow(PrimerShellMixin, QMainWindow):
         self._exported_count = 0
         self._failed_count = 0
         self._skipped_count = 0
+        self._active_process_mode = "all"
         self._last_run_stats: dict[str, int] = {}
         self._autoscroll = True
         self._log_lines: list[tuple[str, str]] = []  # (category, text) 用于筛选
@@ -354,6 +355,7 @@ class MainWindow(PrimerShellMixin, QMainWindow):
         if self._worker is not None:
             return
         process = self._process_combo.currentData() or "all"
+        self._active_process_mode = process
         urls = self._parse_urls(self._url_edit.toPlainText())
         if process != "process_only" and not urls:
             QMessageBox.warning(self, "无 URL", "请至少输入一个抖音链接")
@@ -604,6 +606,7 @@ class MainWindow(PrimerShellMixin, QMainWindow):
             self._mark_stage(3)
             self._last_run_stats = {
                 "exported": int(p.get("exported", self._exported_count) or 0),
+                "downloaded": int(p.get("downloaded", 0) or 0),
                 "failed": int(p.get("failed", self._failed_count) or 0),
                 "skipped": int(p.get("skipped", self._skipped_count) or 0)
                 + int(p.get("duplicates", 0) or 0),
@@ -630,6 +633,7 @@ class MainWindow(PrimerShellMixin, QMainWindow):
             if stats:
                 self._last_run_stats = {
                     "exported": int(stats.get("exported", self._exported_count) or 0),
+                    "downloaded": int(stats.get("downloaded", 0) or 0),
                     "failed": int(stats.get("failed", self._failed_count) or 0),
                     "skipped": int(stats.get("skipped", self._skipped_count) or 0)
                     + int(stats.get("duplicates", 0) or 0),
@@ -694,13 +698,19 @@ class MainWindow(PrimerShellMixin, QMainWindow):
         if hasattr(self, "_obsidian_panel"):
             self._obsidian_panel.refresh()
         final_exported = int(self._last_run_stats.get("exported", self._exported_count) or 0)
+        final_downloaded = int(self._last_run_stats.get("downloaded", 0) or 0)
         final_failed = int(self._last_run_stats.get("failed", self._failed_count) or 0)
         final_skipped = int(self._last_run_stats.get("skipped", self._skipped_count) or 0)
+        download_only = getattr(self, "_active_process_mode", "all") == "download_only"
 
         # 系统通知（窗口可能在后台）
         if exit_code == 0:
-            title = "任务完成"
-            msg = f"成功 {final_exported} 条，失败 {final_failed} 条，跳过 {final_skipped} 条"
+            if download_only:
+                title = "下载完成"
+                msg = f"已下载/就绪 {final_downloaded} 条，失败 {final_failed} 条，跳过 {final_skipped} 条"
+            else:
+                title = "任务完成"
+                msg = f"成功 {final_exported} 条，失败 {final_failed} 条，跳过 {final_skipped} 条"
         else:
             title = "任务异常"
             msg = summary or f"错误代码 {exit_code}"
@@ -724,11 +734,17 @@ class MainWindow(PrimerShellMixin, QMainWindow):
 
         # 结果汇总弹窗
         if exit_code == 0:
-            QMessageBox.information(
-                self,
-                title,
-                f"处理完成！\n\n成功入库：{final_exported} 条\n失败：{final_failed} 条\n跳过：{final_skipped} 条",
-            )
+            if download_only:
+                result_text = (
+                    f"下载完成！\n\n已下载/就绪：{final_downloaded} 条\n"
+                    f"失败：{final_failed} 条\n跳过：{final_skipped} 条"
+                )
+            else:
+                result_text = (
+                    f"处理完成！\n\n成功入库：{final_exported} 条\n"
+                    f"失败：{final_failed} 条\n跳过：{final_skipped} 条"
+                )
+            QMessageBox.information(self, title, result_text)
         else:
             QMessageBox.warning(self, title, f"任务异常退出。\n\n{msg}")
 
