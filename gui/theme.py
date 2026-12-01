@@ -295,6 +295,9 @@ QPushButton#Primary:disabled {
 QPushButton#Danger {
     color: $danger;
 }
+QPushButton#Danger:disabled {
+    color: $fg_muted;
+}
 QPushButton#Chip {
     background: $btn_bg;
     border: 1px solid $btn_border;

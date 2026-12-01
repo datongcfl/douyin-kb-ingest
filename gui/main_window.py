@@ -353,8 +353,9 @@ class MainWindow(PrimerShellMixin, QMainWindow):
     def _on_start(self) -> None:
         if self._worker is not None:
             return
+        process = self._process_combo.currentData() or "all"
         urls = self._parse_urls(self._url_edit.toPlainText())
-        if not urls:
+        if process != "process_only" and not urls:
             QMessageBox.warning(self, "无 URL", "请至少输入一个抖音链接")
             return
         if self._config_path is None:
@@ -362,9 +363,12 @@ class MainWindow(PrimerShellMixin, QMainWindow):
             self._edit_config()
             if self._config_path is None:
                 return
+        if process == "process_only":
+            urls = []
 
-        # 持久化保存到 manual_urls.txt
-        self._save_manual_urls(urls)
+        # 持久化保存到 manual_urls.txt（仅处理已下载时不覆盖输入）
+        if urls:
+            self._save_manual_urls(urls)
 
         # 重置计数器
         self._exported_count = 0
@@ -376,8 +380,8 @@ class MainWindow(PrimerShellMixin, QMainWindow):
 
         config_path = str(self._config_path)
         mode = self._mode_combo.currentData() or "like"
-        skip_dl = not self._want_dl.isChecked()
-        skip_tr = not self._want_tr.isChecked()
+        skip_dl = process == "process_only"
+        skip_tr = process == "download_only"
 
         # 写入远程 profile URL（如有）
         # 当前版本通过 --url 透传
@@ -402,7 +406,9 @@ class MainWindow(PrimerShellMixin, QMainWindow):
         self._progress.setRange(0, 0)  # busy indicator
         self._progress.setValue(0)
         self._phase_label.setText("启动中")
-        self._detail_label.setText(f"准备处理 {len(urls)} 个链接")
+        self._detail_label.setText(
+            f"扫描已下载视频" if process == "process_only" else f"准备处理 {len(urls)} 个链接"
+        )
         self._current_url_label.setVisible(False)
 
         worker.start()
@@ -421,27 +427,26 @@ class MainWindow(PrimerShellMixin, QMainWindow):
                 self._worker.stop()
 
     def _on_pause_toggle(self) -> None:
-        """暂停/恢复切换。"""
+        """暂停/继续切换。"""
         if self._worker is None:
             return
         if self._worker.is_paused():
             self._worker.clear_pause_flag()
-            self._pause_btn.setText("暂停")
-            self._append_log("[恢复] 已发送恢复信号\n")
+            self._start_btn.setText("继续" if self._worker.is_paused() else "暂停")
+            self._append_log("[恢复] 已发送继续信号\n")
         else:
             self._worker.set_pause_flag()
-            self._pause_btn.setText("恢复")
-            self._append_log("[暂停] 当前视频处理完后将暂停，点「恢复」继续\n")
+            self._start_btn.setText("继续")
+            self._append_log("[暂停] 当前视频处理完后将暂停，点「继续」恢复\n")
 
     def _set_running(self, running: bool) -> None:
-        self._start_btn.setEnabled(not running)
-        self._pause_btn.setEnabled(running)
-        self._pause_btn.setText("暂停")
+        self._start_btn.setEnabled(True)
         self._stop_btn.setEnabled(running)
         self._url_edit.setEnabled(not running)
         self._mode_combo.setEnabled(not running)
-        self._want_dl.setEnabled(not running)
-        self._want_tr.setEnabled(not running)
+        self._process_combo.setEnabled(not running)
+        self._import_btn.setEnabled(not running)
+        self._more_btn.setEnabled(not running)
         self._apply_running_state(running)
 
     # ------------------------------------------------------------------
@@ -670,12 +675,11 @@ class MainWindow(PrimerShellMixin, QMainWindow):
         self._worker = None
         self._set_running(False)
         # 清理暂停标志
-        if hasattr(self, '_pause_btn'):
-            try:
-                from .pipeline_worker import PAUSE_FLAG
-                PAUSE_FLAG.unlink(missing_ok=True)
-            except Exception:
-                pass
+        try:
+            from .pipeline_worker import PAUSE_FLAG
+            PAUSE_FLAG.unlink(missing_ok=True)
+        except Exception:
+            pass
         if not self._terminal_event_seen:
             if exit_code == 0:
                 self._append_log("[结束] 任务完成\n")
@@ -687,7 +691,8 @@ class MainWindow(PrimerShellMixin, QMainWindow):
         self._progress.setRange(0, 1)
         self._progress.setValue(1 if exit_code == 0 else 0)
         # 刷新 Obsidian 列表，可能多了新笔记
-        self._obsidian_panel.refresh()
+        if hasattr(self, "_obsidian_panel"):
+            self._obsidian_panel.refresh()
         final_exported = int(self._last_run_stats.get("exported", self._exported_count) or 0)
         final_failed = int(self._last_run_stats.get("failed", self._failed_count) or 0)
         final_skipped = int(self._last_run_stats.get("skipped", self._skipped_count) or 0)

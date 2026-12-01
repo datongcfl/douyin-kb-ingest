@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -69,6 +70,11 @@ MODE_OPTIONS = [
     ("作品", "post"),
     ("收藏", "collect"),
     ("单条", "video"),
+]
+PROCESS_OPTIONS = [
+    ("下载 + 转写 + 归档", "all"),
+    ("仅下载", "download_only"),
+    ("仅处理已下载", "process_only"),
 ]
 ENGINE_ALIASES = {
     "local": "local_sensevoice",
@@ -320,6 +326,25 @@ class PrimerShellMixin:
         if hasattr(self, "_settings_page"):
             self._settings_page.focus_key("transcribe.provider")
 
+    def _on_process_mode_changed(self) -> None:
+        if getattr(self, "_worker", None) is None and hasattr(self, "_start_btn"):
+            self._start_btn.setText(self._start_button_label(False))
+
+    def _on_primary_action(self) -> None:
+        """空闲时开始；运行中切换暂停/继续。"""
+        if getattr(self, "_worker", None) is None:
+            self._on_start()
+        else:
+            self._on_pause_toggle()
+
+    def _start_button_label(self, running: bool) -> str:
+        if running:
+            if getattr(self, "_worker", None) is not None and self._worker.is_paused():
+                return "继续"
+            return "暂停"
+        process = self._process_combo.currentData() if hasattr(self, "_process_combo") else "all"
+        return "开始处理" if process == "process_only" else "开始入库"
+
     # ------------------------------------------------------------------
     # 工作台
     # ------------------------------------------------------------------
@@ -408,27 +433,33 @@ class PrimerShellMixin:
         mode_label.setBuddy(self._mode_combo)
         footer_lay.addWidget(self._mode_combo)
 
-        self._want_dl = self._make_chip("下载视频", True)
-        self._want_dl.setToolTip("关闭后本次不下载，仅对已下载的视频补转写和入库")
-        footer_lay.addWidget(self._want_dl)
+        process_label = QLabel("处理方式")
+        process_label.setObjectName("Muted")
+        footer_lay.addWidget(process_label)
 
-        self._want_tr = self._make_chip("转写入库", True)
-        self._want_tr.setToolTip("关闭后只下载视频，不转写、不写笔记")
-        footer_lay.addWidget(self._want_tr)
+        self._process_combo = QComboBox()
+        for label, value in PROCESS_OPTIONS:
+            self._process_combo.addItem(label, value)
+        self._process_combo.setMinimumWidth(168)
+        self._process_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self._process_combo.setAccessibleName("处理方式")
+        self._process_combo.setToolTip("选择本次是完整入库、仅下载，还是只处理已下载视频")
+        process_label.setBuddy(self._process_combo)
+        self._process_combo.currentIndexChanged.connect(self._on_process_mode_changed)
+        footer_lay.addWidget(self._process_combo)
 
         footer_lay.addStretch(1)
 
-        self._import_btn = self._make_small_button("导入文件", "从 .txt 文件导入链接")
+        self._import_btn = self._make_small_button("导入链接", "从 .txt 文件导入链接")
         self._import_btn.clicked.connect(self._import_urls)
         footer_lay.addWidget(self._import_btn)
 
-        self._dedup_btn = self._make_small_button("去重", "去除输入框中重复的链接")
-        self._dedup_btn.clicked.connect(self._dedup_urls)
-        footer_lay.addWidget(self._dedup_btn)
-
-        self._clear_input_btn = self._make_small_button("清空", "清空输入框")
-        self._clear_input_btn.clicked.connect(self._clear_input)
-        footer_lay.addWidget(self._clear_input_btn)
+        self._more_btn = self._make_small_button("更多", "去重或清空输入")
+        more_menu = QMenu(self._more_btn)
+        more_menu.addAction("去重链接", self._dedup_urls)
+        more_menu.addAction("清空输入", self._clear_input)
+        self._more_btn.setMenu(more_menu)
+        footer_lay.addWidget(self._more_btn)
 
         divider = QFrame()
         divider.setObjectName("ToolbarDivider")
@@ -439,14 +470,8 @@ class PrimerShellMixin:
         self._start_btn.setObjectName("Primary")
         self._start_btn.setMinimumHeight(32)
         self._start_btn.setCursor(Qt.PointingHandCursor)
-        self._start_btn.clicked.connect(self._on_start)
+        self._start_btn.clicked.connect(self._on_primary_action)
         footer_lay.addWidget(self._start_btn)
-
-        self._pause_btn = QPushButton("暂停")
-        self._pause_btn.setEnabled(False)
-        self._pause_btn.setToolTip("当前视频处理完后暂停；任务运行时可用")
-        self._pause_btn.clicked.connect(self._on_pause_toggle)
-        footer_lay.addWidget(self._pause_btn)
 
         self._stop_btn = QPushButton("停止")
         self._stop_btn.setObjectName("Danger")
@@ -864,7 +889,7 @@ class PrimerShellMixin:
     # ------------------------------------------------------------------
     def _apply_running_state(self, running: bool) -> None:
         if hasattr(self, "_start_btn"):
-            self._start_btn.setText("入库中…" if running else "开始入库")
+            self._start_btn.setText(self._start_button_label(running))
         if running:
             self._set_live_state("running", "处理中")
         elif getattr(self, "_stage_idx", -1) < 0:
