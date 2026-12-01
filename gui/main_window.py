@@ -547,6 +547,13 @@ class MainWindow(PrimerShellMixin, QMainWindow):
             self._append_log(f"[清理] {p.get('message', '已清理本地下载文件')}\n")
         elif etype == "media_cleanup_failed":
             self._append_log(f"[清理] 清理失败：{p.get('error', '未知错误')}\n")
+        elif etype == "media_no_speech":
+            self._skipped_count += 1
+            self._append_log(
+                f"[跳过] {p.get('message') or '未检测到人声（可能只有 BGM）'}\n"
+            )
+            if hasattr(self, "_detail_label"):
+                self._detail_label.setText("未检测到人声，已跳过；原视频保留")
         elif etype == "media_transcribe_failed":
             self._failed_count += 1
             self._append_log(
@@ -693,6 +700,36 @@ class MainWindow(PrimerShellMixin, QMainWindow):
 
     def _on_note_open(self, path: Path) -> None:
         self._detail_label.setText(f"已打开: {path.name}")
+
+    def _show_preflight(self) -> None:
+        from .preflight_dialog import PreflightDialog
+
+        dlg = PreflightDialog(self._config_path or DEFAULT_CONFIG, self)
+        dlg.exec()
+
+    def _start_model_download(self) -> None:
+        """在后台下载/加载本地 SenseVoice 模型，进度写入日志。"""
+        proc = getattr(self, "_model_proc", None)
+        if proc is not None and proc.state() != QProcess.NotRunning:
+            return
+        script = PIPELINE_ROOT / "scripts" / "download_model.py"
+        if not script.exists():
+            QMessageBox.warning(self, "模型", f"找不到模型脚本：{script}")
+            return
+        self._append_log("\n[模型] 开始下载/加载本地 SenseVoice（约 936MB，请保持窗口打开）…\n")
+        proc = QProcess(self)
+        proc.setProcessChannelMode(QProcess.MergedChannels)
+        proc.readyReadStandardOutput.connect(
+            lambda p=proc: self._append_log(bytes(p.readAllStandardOutput()).decode("utf-8", "replace"))
+        )
+        proc.finished.connect(self._on_model_download_finished)
+        proc.start(sys.executable, [str(script)])
+        self._model_proc = proc
+
+    def _on_model_download_finished(self, code: int, status) -> None:
+        self._model_proc = None
+        self._append_log(f"[模型] 下载/加载结束（code={code}）\n")
+        self._check_cookie_status()
 
     def _start_login(self) -> None:
         """打开可见浏览器扫码登录，保存新的 cookies.local.json。"""

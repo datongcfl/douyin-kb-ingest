@@ -19,6 +19,7 @@ class TranscriptResult:
     confidence: Optional[float] = None
     error: Optional[str] = None
     success: bool = True
+    empty_reason: str = ""
 
     @property
     def is_empty(self) -> bool:
@@ -33,6 +34,7 @@ class TranscriptResult:
             "confidence": self.confidence,
             "error": self.error,
             "success": self.success,
+            "empty_reason": self.empty_reason,
         }
 
 

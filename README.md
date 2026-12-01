@@ -193,6 +193,29 @@ state\jobs.sqlite             任务状态、去重、失败原因
 - GUI 任务默认使用保存的 Cookie（`use_edge_reuse=False`），不再依赖 Edge 关闭或复制 profile。
 - 如果要从 Edge 同步，建议先关闭 Edge 让 Cookies 解锁，或在 Edge 启动参数中开启 CDP；日常使用应用内扫码更稳。
 
+## Agent / CLI
+
+不需要 GUI 时，用稳定的 JSON 入口：
+
+```powershell
+# 离线体检（不访问网络，不输出 Cookie/密钥）
+python scripts\douyin_agent.py doctor --config config\kb_ingest.json
+
+# 查看任务库状态
+python scripts\douyin_agent.py status --config config\kb_ingest.json
+
+# 运行一次；最终输出 JSON，包含 run_id、final_event、events
+python scripts\douyin_agent.py run --config config\kb_ingest.json --url "https://v.douyin.com/..." --timeout 1800
+```
+
+`doctor` 返回 `checks[]`（`id/label/status/detail/fix`），状态为 `ok/warn/error`；有 error 时退出码为 1。
+
+### GUI 体检与模型
+
+- “定时与日志”页有 **体检** 按钮，显示配置、依赖、Cookie、模型、密钥、目录的检查结果。
+- **模型** 按钮在后台下载/加载本地 SenseVoice（约 936MB），进度写入运行日志；下载期间不要关闭窗口。
+- 空转写会标记为 `no_speech`（未检测到人声/可能只有 BGM），不会混在普通失败重试里。
+
 ## 桌面快捷方式
 
 仓库自带安装脚本，图标固定指向 `gui/assets/app_icon.ico`，工作目录指向仓库根目录：

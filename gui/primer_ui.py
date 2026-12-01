@@ -676,6 +676,8 @@ class PrimerShellMixin:
             ("日志目录", lambda: self._open_dir("log")),
             ("知识库", lambda: self._open_dir("kb")),
             ("失败重试", self._show_failed_dialog),
+            ("体检", self._show_preflight),
+            ("模型", self._start_model_download),
             ("登录/刷新", self._start_login),
             ("关于", self._show_about),
         ):

@@ -79,6 +79,7 @@ class LocalSenseVoiceTranscriber(Transcriber):
 
         all_texts = []
         all_segments = []
+        empty_reason = ""
 
         if duration > 600:
             chunks = self._split_audio(audio_path, chunk_seconds)
@@ -101,6 +102,8 @@ class LocalSenseVoiceTranscriber(Transcriber):
 
                         for seg in self._parse_segments(raw_text, offset):
                             all_segments.append(seg)
+                    elif "<|nospeech|>" in raw_text or "<|BGM|>" in raw_text:
+                        empty_reason = "未检测到人声（可能只有背景音乐）"
 
                 except Exception as chunk_exc:
                     logger.warning("片段 [%d/%d] 转写失败: %s", i + 1, len(chunks), chunk_exc)
@@ -117,6 +120,7 @@ class LocalSenseVoiceTranscriber(Transcriber):
             duration=duration,
             confidence=None,
             success=True,
+            empty_reason=empty_reason if not all_texts else "",
         )
 
     def supports_duration(self, duration_seconds: float) -> bool:

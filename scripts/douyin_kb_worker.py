@@ -1897,6 +1897,7 @@ def transcribe_media(ctx: RunContext, media_path: Path) -> tuple[str, dict[str, 
                 "elapsed_text": _format_seconds(elapsed),
                 "provider": result.provider,
                 "segment_count": 0, "transcript_quality": "low",
+                "empty_reason": result.empty_reason,
             }
 
         sentences = [s.strip() for s in result.text.split("\n") if s.strip()]
@@ -2119,6 +2120,9 @@ def process_downloaded_media(ctx: RunContext, skip_transcribe: bool) -> dict[str
         # "skipped" in a prior --skip_transcribe run must be re-runnable when
         # the flag is removed — otherwise the "test download first, then
         # transcribe" workflow silently leaves forever-skipped rows in the DB.
+        if existing_status == "no_speech":
+            skipped += 1
+            continue
         if existing_status in {"kb_exported", "duplicate_skipped"}:
             cleanup_enabled = (
                 existing_status == "kb_exported" and ctx.config["runtime"].get("cleanup_after_export", False)
@@ -2230,6 +2234,33 @@ def process_downloaded_media(ctx: RunContext, skip_transcribe: bool) -> dict[str
             transcript, info = transcribe_media(ctx, media_path)
 
             if not transcript.strip():
+                empty_reason = (
+                    info.get("empty_reason")
+                    or info.get("error_explanation")
+                    or info.get("error")
+                    or "转写结果为空"
+                )
+                if info.get("empty_reason"):
+                    db_upsert(
+                        ctx,
+                        media_path,
+                        "no_speech",
+                        aweme_id=aweme_id,
+                        source_url=source_url,
+                        title=title,
+                        error_message=empty_reason,
+                    )
+                    emit(
+                        ctx,
+                        "media_no_speech",
+                        media_path=str(media_path),
+                        aweme_id=aweme_id,
+                        provider=info.get("provider"),
+                        duration_text=info.get("duration_text"),
+                        message=f"视频 {aweme_id or '未知'} 未检测到人声（可能只有 BGM），本次跳过",
+                    )
+                    skipped += 1
+                    continue
                 error_msg = info.get("error", "转写结果为空")
                 error_explanation = info.get("error_explanation") or explain_transcribe_error(
                     error_msg,
