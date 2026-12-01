@@ -344,24 +344,40 @@ class DouyinDownloader:
                 pass
 
             print("[等待] 请在浏览器中扫码登录抖音...")
-            print("[提示] 登录成功后等待 3 秒，程序会自动继续\n")
+            print("[提示] 登录成功并检测到登录 Cookie 后，等待 3 秒自动继续；最多等待 5 分钟\n")
 
             import time as _time
-            deadline = _time.time() + 180
+            timeout_seconds = 300
+            started = _time.time()
+            deadline = started + timeout_seconds
             logged_in = False
+            last_report = -1
             while _time.time() < deadline:
                 _time.sleep(2)
-                current_url = page.url
-                if "login" not in current_url.lower() and "passport" not in current_url.lower():
-                    _time.sleep(3)
-                    logged_in = True
+                try:
+                    current_cookies = ctx.cookies()
+                except Exception as exc:
+                    print(f"[错误] 无法读取浏览器 Cookie（窗口可能已关闭）：{exc}")
                     break
-                elapsed = int(_time.time() - (deadline - 180))
-                if elapsed % 10 == 0:
-                    print(f"  已等待 {elapsed} 秒...")
+                cookie_names = {str(c.get("name", "")): str(c.get("value", "")) for c in current_cookies if c.get("value")}
+                if cookie_names.get("sessionid") or cookie_names.get("sid_guard"):
+                    print("[OK] 已检测到登录 Cookie，等待 3 秒让会话写入完整...")
+                    _time.sleep(3)
+                    try:
+                        current_cookies = ctx.cookies()
+                    except Exception:
+                        current_cookies = []
+                    cookie_names = {str(c.get("name", "")): str(c.get("value", "")) for c in current_cookies if c.get("value")}
+                    if cookie_names.get("sessionid") or cookie_names.get("sid_guard"):
+                        logged_in = True
+                        break
+                elapsed = int(_time.time() - started)
+                if elapsed // 10 != last_report:
+                    last_report = elapsed // 10
+                    print(f"  已等待 {elapsed} 秒，仍在等待扫码/登录...")
 
             if not logged_in:
-                print("[超时] 3 分钟内未检测到登录，请重试")
+                print(f"[超时] {timeout_seconds // 60} 分钟内未检测到登录 Cookie，请重试")
                 browser.close()
                 return {}
 
