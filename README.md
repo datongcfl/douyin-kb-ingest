@@ -216,6 +216,33 @@ python scripts\douyin_agent.py run --config config\kb_ingest.json --url "https:/
 - **模型** 按钮在后台下载/加载本地 SenseVoice（约 936MB），进度写入运行日志；下载期间不要关闭窗口。
 - 空转写会标记为 `no_speech`（未检测到人声/可能只有 BGM），不会混在普通失败重试里。
 
+### 小豆 / MCP 知识库插件
+
+小豆是闭源 App，不能直接改安装包。公开资料提到它支持第三方 MCP/连接器；如果 App 里有“MCP/连接器”入口，可直接接本地知识库服务：
+
+```powershell
+# stdio（本机 agent 用）
+python scripts\kb_mcp_server.py --config config\kb_ingest.json
+
+# SSE / HTTP（小豆连接器用；只绑本机，别直接暴露公网）
+python scripts\kb_mcp_server.py --config config\kb_ingest.json --transport sse --host 127.0.0.1 --port 8765
+```
+
+连接地址：`http://127.0.0.1:8765/sse`
+
+提供的 MCP 工具：
+
+- `kb_doctor`：运行前体检
+- `kb_status`：任务状态
+- `kb_search`：搜索 Obsidian Inbox
+- `kb_get`：读取笔记
+- `kb_save`：保存小豆分析（标题/正文/标签/来源/点赞等 metrics），按 `source_id` 去重
+- `kb_ingest_douyin`：调用现有采集 agent 跑链接
+
+安全性：当前 MCP Server 没有内置鉴权，**只应绑定 127.0.0.1**。手机小豆要连接时，优先用同一台电脑的本地网络 + SSH/VPN 隧道；不要把 8765 直接映射到公网。
+
+如果小豆 App 没有 MCP 入口，就不能往里“装插件”；替代方案是把小豆导出的文本/JSON 通过 `kb_save` 或 `python scripts\douyin_agent.py` 导入。
+
 ## 桌面快捷方式
 
 仓库自带安装脚本，图标固定指向 `gui/assets/app_icon.ico`，工作目录指向仓库根目录：
