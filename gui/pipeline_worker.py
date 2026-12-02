@@ -40,6 +40,7 @@ class PipelineWorker(QObject):
         self._stderr_tail = ""
         self._last_event_time = 0.0
         self._last_wait_log_time = 0.0
+        self._stdout_tail_lines: list[str] = []
 
     def configure(
         self,
@@ -167,7 +168,14 @@ class PipelineWorker(QObject):
             return
         # Detailed worker output is still written to the log file. The GUI uses
         # structured events so users only see actionable stage information.
-        self._proc.readAllStandardOutput()
+        # 仍保留最近若干行在内存里（不展示），子进程异常退出时可用于诊断——
+        # 之前这里直接丢弃，异常退出时只能看到 stderr 最后一行，真正的报错经常在 stdout。
+        data = self._proc.readAllStandardOutput().data().decode("utf-8", "replace")
+        if data:
+            lines = [line.strip() for line in data.splitlines() if line.strip()]
+            if lines:
+                self._stdout_tail_lines.extend(lines)
+                self._stdout_tail_lines = self._stdout_tail_lines[-20:]
 
     def _on_stderr(self) -> None:
         if self._proc is None:
@@ -187,7 +195,13 @@ class PipelineWorker(QObject):
         if exit_code == 0:
             summary = "任务执行完成"
         else:
-            summary = self._stderr_tail or f"任务异常退出，错误代码 {exit_code}"
+            # 异常退出时优先用 stderr 最后一行；没有的话回退到 stdout 尾部最后一行，
+            # 这样即便报错只打到了 stdout，用户也能在弹窗里看到点线索。
+            summary = (
+                self._stderr_tail
+                or (self._stdout_tail_lines[-1] if self._stdout_tail_lines else "")
+                or f"任务异常退出，错误代码 {exit_code}"
+            )
         self.finished.emit(exit_code, summary)
 
     def _on_error(self, err) -> None:  # type: ignore[override]

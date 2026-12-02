@@ -22,8 +22,36 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# 外部知识库根路径（本机部署时可设环境变量 KB_VAULT 覆盖）
-VAULT = Path(os.environ.get("KB_VAULT", "D:/知识库"))
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_CONFIG = PROJECT_ROOT / "config" / "kb_ingest.json"
+
+
+def _resolve_vault(config_path: Path = DEFAULT_CONFIG) -> Path:
+    """确定知识库根路径：KB_VAULT 环境变量 > 主配置 knowledge_base.inbox_dir 的祖先目录 > 硬编码兜底。
+
+    之前这里硬编码默认值 "D:/知识库"，与主程序 config/kb_ingest.json 里
+    knowledge_base.inbox_dir（实际是 ".../福昶工作目录/知识库/01_Inbox/抖音采集"）
+    的真实知识库根目录不一致，导致本脚本可能操作一个错误/不存在的目录。
+    """
+    env_val = os.environ.get("KB_VAULT", "").strip()
+    if env_val:
+        return Path(env_val)
+    try:
+        cfg = json.loads(config_path.read_text(encoding="utf-8"))
+        inbox_dir = str((cfg.get("knowledge_base") or {}).get("inbox_dir", "")).strip()
+        if inbox_dir:
+            # inbox_dir 形如 ".../知识库/01_Inbox/抖音采集"，知识库根目录是其上两级
+            inbox_path = Path(inbox_dir)
+            parents = inbox_path.parents
+            if len(parents) >= 2:
+                return parents[1]
+    except Exception as exc:
+        logger.warning(f"读取主配置失败，使用兜底路径: {exc}")
+    return Path("D:/知识库")
+
+
+# 外部知识库根路径：KB_VAULT 环境变量 > 主配置推导 > 硬编码兜底
+VAULT = _resolve_vault()
 INBOX = VAULT / "01_Inbox"
 OUTPUT_DIR = VAULT / "04_输出" / "知识蒸馏"
 NOTES_DIR = VAULT / "02_笔记"
@@ -53,7 +81,8 @@ def run_inbox_scan() -> Path | None:
     """运行 kb_inbox_maintainer.py --scan 生成收集箱扫描报告。"""
     import subprocess
     result = subprocess.run(
-        ["python", str(META_DIR / "kb_inbox_maintainer.py"), "--scan"],
+        # 用 sys.executable 而不是裸 "python"：避免 PATH 里没有 python/指向不同环境导致失败
+        [sys.executable, str(META_DIR / "kb_inbox_maintainer.py"), "--scan"],
         cwd=str(VAULT),
         capture_output=True,
         text=True,

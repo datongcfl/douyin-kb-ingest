@@ -456,8 +456,9 @@ class DouyinDownloader:
                     if aweme.get("aweme_id"):
                         api_video_data.append(aweme)
                         logger.info("拦截到 aweme/detail API，aweme_id=%s", aweme.get("aweme_id"))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    # 解析失败时静默降级到 DOM 抓取仍是预期行为，但记录原因，便于定位抖音接口变化
+                    logger.debug("解析 aweme/detail 响应失败: %s (url=%s)", exc, response_url[:160])
                 return
             if _is_downloadable_media_url(response_url):
                 captured_media_urls.append(response_url)
@@ -624,14 +625,16 @@ class DouyinDownloader:
                     if _is_downloadable_media_url(src):
                         return info
                 last_src = info.get("video_url", "") if info else ""
-            except Exception:
-                pass
+            except Exception as exc:
+                # 页面求值偶发失败是正常的（DOM 还没就绪），仅记录到 debug，避免刷屏
+                logger.debug("读取 <video> 元素失败，将重试: %s", exc)
             time.sleep(0.75)
         captured_url = _first_downloadable_media_url(captured_media_urls or [])
         if captured_url:
             return {"video_url": captured_url}
         if last_src and _is_downloadable_media_url(last_src):
             return {"video_url": last_src}
+        logger.warning("未能从页面提取到可下载的视频地址（<video> 轮询 %ss 超时且无拦截到的媒体URL）", self.video_load_timeout)
         return None
 
     # -- resolve /user/self -> real sec_uid -----------------------------------
