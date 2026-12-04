@@ -4,6 +4,7 @@ import os
 import re
 import tempfile
 import time
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +85,14 @@ class LocalSenseVoiceTranscriber(Transcriber):
         if duration > 600:
             chunks = self._split_audio(audio_path, chunk_seconds)
             logger.info("长视频分块处理：%.1f秒 → %d块", duration, len(chunks))
+            if not chunks:
+                return TranscriptResult(
+                    text="",
+                    provider=self.PROVIDER_NAME,
+                    duration=duration,
+                    error="长音频分块失败：未能生成可转写的音频片段",
+                    success=False,
+                )
         else:
             chunks = [(audio_path, 0.0)]
 
@@ -128,6 +137,44 @@ class LocalSenseVoiceTranscriber(Transcriber):
         return duration_seconds <= max_duration
 
     def _split_audio(self, audio_path: Path, chunk_seconds: int) -> list[tuple[Path, float]]:
+        """Split a 16 kHz mono WAV without asking ffmpeg to write segment files.
+
+        Windows can deny ffmpeg's segment muxer write access to a temp folder.
+        Reading/writing PCM frames with the standard library avoids that failure
+        and keeps exact frame offsets for transcription timestamps.
+        """
+        if audio_path.suffix.lower() == ".wav":
+            try:
+                tmpdir = Path(tempfile.mkdtemp(prefix="douyin-asr-chunks-"))
+                chunks: list[tuple[Path, float]] = []
+                with wave.open(str(audio_path), "rb") as source:
+                    params = source.getparams()
+                    frames_per_chunk = max(1, int(source.getframerate() * max(1, chunk_seconds)))
+                    index = 0
+                    while True:
+                        frames = source.readframes(frames_per_chunk)
+                        if not frames:
+                            break
+                        destination = tmpdir / f"chunk_{index:04d}.wav"
+                        with wave.open(str(destination), "wb") as output:
+                            # The preprocessed WAV is written through ffmpeg stdout, so
+                            # its header can report an unknown 0x7fffffff frame count.
+                            # Never copy that nframes value into each new chunk.
+                            output.setnchannels(params.nchannels)
+                            output.setsampwidth(params.sampwidth)
+                            output.setframerate(params.framerate)
+                            output.setcomptype(params.comptype, params.compname)
+                            output.writeframes(frames)
+                        chunks.append((destination, index * float(chunk_seconds)))
+                        index += 1
+                if chunks:
+                    return chunks
+                logger.warning("WAV 分块结果为空: %s", audio_path)
+                return []
+            except Exception as exc:
+                logger.warning("WAV 分块失败: %s", exc)
+                return []
+
         try:
             import subprocess
 
@@ -142,7 +189,8 @@ class LocalSenseVoiceTranscriber(Transcriber):
                 import shutil
                 ffmpeg = shutil.which("ffmpeg")
             if not ffmpeg:
-                return [(audio_path, 0.0)]
+                logger.warning("未找到 ffmpeg，无法切分非 WAV 音频")
+                return []
 
             tmpdir = Path(tempfile.mkdtemp(prefix="douyin-asr-chunks-"))
             pattern = tmpdir / "chunk_%04d.wav"
@@ -154,13 +202,15 @@ class LocalSenseVoiceTranscriber(Transcriber):
                 "-reset_timestamps", "1",
                 str(pattern),
             ]
-            subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
             chunks = sorted(tmpdir.glob("chunk_*.wav"))
+            if proc.returncode != 0 or not chunks:
+                logger.warning("ffmpeg 切分失败: %s", (proc.stderr or "")[-800:])
+                return []
             return [(chunk, index * float(chunk_seconds)) for index, chunk in enumerate(chunks)]
         except Exception as exc:
-            logger.warning("音频分块失败，改为直接转写: %s", exc)
-            return [(audio_path, 0.0)]
+            logger.warning("音频分块失败: %s", exc)
+            return []
 
     def _clean_tags(self, text: str) -> str:
         text = re.sub(r"<\|\w+\|>", "", text)
