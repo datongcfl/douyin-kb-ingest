@@ -68,6 +68,73 @@ def _call_deepseek(prompt: str, api_key: str | None = None, model: str = "deepse
         return None
 
 
+def _call_openai_compatible(
+    prompt: str,
+    api_key: str | None = None,
+    model: str = "",
+    base_url: str = "",
+    max_tokens: int = 4096,
+    temperature: float = 0.1,
+) -> str | None:
+    """Call an OpenAI-compatible /chat/completions endpoint.
+
+    Works with OpenAI-compatible gateways, Qwen/Kimi/Gemini-compatible
+    proxies, and self-hosted model servers. The endpoint must accept:
+    POST {base_url}/chat/completions with Bearer authentication.
+    """
+    import urllib.request
+    import urllib.error
+
+    key = str(api_key or "").strip()
+    if not key:
+        logger.warning("自定义模型未配置 API Key，跳过调用")
+        return None
+    if not str(base_url or "").strip():
+        logger.warning("自定义模型未配置 API 地址，跳过调用")
+        return None
+    if not str(model or "").strip():
+        logger.warning("自定义模型未配置模型名，跳过调用")
+        return None
+
+    endpoint = str(base_url).strip().rstrip("/")
+    if not endpoint.endswith("/chat/completions"):
+        endpoint = f"{endpoint}/chat/completions"
+    body = json.dumps({
+        "model": model,
+        "max_tokens": int(max_tokens or 4096),
+        "temperature": float(temperature if temperature is not None else 0.1),
+        "messages": [
+            {"role": "system", "content": "你是一个专业的知识库内容加工助手。请严格按照用户要求的 JSON 格式输出，不要输出额外的解释或文本。"},
+            {"role": "user", "content": prompt},
+        ],
+    }, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {key}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read())
+            choices = data.get("choices", [])
+            if choices:
+                return choices[0].get("message", {}).get("content", "")
+            return None
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="ignore")[:300]
+        if e.code in (401, 403):
+            logger.error("自定义模型鉴权失败 (HTTP %s): %s。请检查 API Key。", e.code, detail)
+        else:
+            logger.warning("自定义模型 API 错误 %s: %s", e.code, detail)
+        return None
+    except Exception as exc:
+        logger.warning("自定义模型调用失败: %s", exc)
+        return None
+
+
 def _call_claude(prompt: str, api_key: str | None = None, model: str = "claude-sonnet-4-6") -> str | None:
     """调用 Claude API。"""
     import urllib.request
@@ -233,6 +300,10 @@ def process_transcript(
     # 解析 API Key：环境变量优先，配置明文仅作 fallback（与转写器规则一致）
     _env_name = str(llm_config.get("api_key_env", "") or "").strip()
     _resolved_key = os.environ.get(_env_name, "").strip() if _env_name else ""
+    if backend in ("openai_compatible", "custom") and llm_config.get("api_key"):
+        # A custom gateway usually has its own key; do not accidentally use
+        # a pre-existing DEEPSEEK_API_KEY just because it is in the environment.
+        _resolved_key = str(llm_config.get("api_key") or "").strip()
     if not _resolved_key:
         _resolved_key = str(llm_config.get("api_key", "") or "").strip()
         if _resolved_key:
@@ -247,6 +318,16 @@ def process_transcript(
             api_key=_resolved_key,
             model=llm_config.get("model", "deepseek-chat"),
             base_url=llm_config.get("base_url", "https://api.deepseek.com/v1"),
+        )
+
+    if backend in ("openai_compatible", "custom"):
+        response = _call_openai_compatible(
+            prompt,
+            api_key=_resolved_key,
+            model=llm_config.get("model", ""),
+            base_url=llm_config.get("base_url", ""),
+            max_tokens=int(llm_config.get("max_tokens", 4096) or 4096),
+            temperature=float(llm_config.get("temperature", 0.1) or 0.1),
         )
 
     if backend == "claude":

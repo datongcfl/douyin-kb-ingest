@@ -81,8 +81,9 @@ _FIELD_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
     ]),
     ("LLM 加工", [
         ("llm.enabled",                      "启用 LLM 加工", "bool"),
-        ("llm.backend",                      "LLM 后端", "combo:deepseek|claude|ollama|auto"),
+        ("llm.backend",                      "LLM 后端", "combo:deepseek|claude|ollama|openai_compatible|auto"),
         ("llm.api_key",                      "API Key", "text"),
+        ("llm.api_key_env",                  "API Key 环境变量", "text"),
         ("llm.model",                        "模型名", "text"),
         ("llm.base_url",                     "API 地址", "text"),
         ("llm.max_tokens",                   "最大 Token 数", "text"),
@@ -166,6 +167,7 @@ COMBO_LABELS = {
         "deepseek": "DeepSeek",
         "claude": "Claude",
         "ollama": "Ollama",
+        "openai_compatible": "OpenAI 兼容 / 自定义",
         "auto": "自动",
     },
 }

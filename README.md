@@ -133,6 +133,24 @@ DEEPSEEK_API_KEY                                  DeepSeek 加工
 
 > 用 `setx 变量名 "值"` 设置（设置后需新开终端/重启程序才生效）。`config\kb_ingest.json` 中对应字段留空即可，代码会自动读环境变量。
 
+### 自定义 OpenAI 兼容模型
+
+设置 → LLM 加工 → LLM 后端选 **OpenAI 兼容 / 自定义**，填写：
+
+- **API 地址**：例如 `https://your-gateway.example.com/v1`
+- **模型名**：网关要求的模型 ID，例如 `qwen-plus`、`kimi-k2` 或自建模型名
+- **API Key**：网关密钥；也可以填 **API Key 环境变量** 名，从环境变量读取
+
+程序按 OpenAI 兼容协议请求：
+
+```text
+POST {API 地址}/chat/completions
+Authorization: Bearer {API Key}
+```
+
+适用于 OpenAI 兼容网关、Qwen/Kimi/Gemini 兼容代理、自建 vLLM/Ollama 网关等。
+不支持非 Bearer 鉴权、非 `/chat/completions` 协议的私有接口；这类需要单独适配。
+
 ## 命令行参数
 
 ```powershell
